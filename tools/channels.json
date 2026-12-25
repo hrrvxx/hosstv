@@ -52,6 +52,15 @@
     "kartoon": ["us:Kartoon.Channel.us2"],
     "babyfirst": ["us:BabyFirst.TV.us2"],
     "nbclx": ["roku:NBC LX Home"],
+    "oan": ["roku:OAN Plus"],
+    "salem": ["roku:Salem News Channel"],
+    "awe": ["us:AWE.Plus.us2"],
+    "beinxtra": ["plex:beIN SPORTS XTRA"],
+    "sportsgrid": ["roku:SPORTSGRID"],
+    "dkn": ["roku:DraftKings"],
+    "hsn": ["roku:HSN HD"],
+    "jtv": ["roku:Jewelry Television"],
+    "f24fr": ["fr:France.24.fr"],
 
     "ktbc": ["roku:FOX LOCAL Austin"],
     "kriv": ["roku:FOX LOCAL Houston"],
@@ -116,7 +125,11 @@
     "schwab": "Schwab Network", "fintech": "FinTech TV", "ntd": "NTD News", "africanews": "Africanews",
     "cityto": "CityNews Toronto", "cityvan": "CityNews Vancouver", "untv": "UN Web TV", "dwes": "DW Noticias",
     "classicarts": "Classic Arts Showcase", "catholictv": "CatholicTV", "cnaorig": "CNA Originals", "retro": "Retro TV",
-    "heartland": "Heartland", "tcn": "The Country Network", "akc": "AKC.TV", "puppies": "AKC Puppies", "et": "Entertainment Tonight", "afroland": "AfroLand TV",
+    "heartland": "Heartland", "salem": "Salem News Channel", "beinxtra": "beIN SPORTS XTRA", "dkn": "DraftKings Network",
+    "www": "Wine Watches & Whiskey", "jtv": "Jewelry Television",
+    "arabiyaen": "Al Arabiya English", "aja": "Al Jazeera Arabic", "arabiyabiz": "Al Arabiya Business", "skyarabia": "Sky News Arabia",
+    "f24fr": "France 24", "discpk": "Discover Pakistan",
+    "tcn": "The Country Network", "akc": "AKC.TV", "puppies": "AKC Puppies", "et": "Entertainment Tonight", "afroland": "AfroLand TV",
     "accuwx": "AccuWeather", "foxwx": "FOX Weather", "wxnation": "WeatherNation"
   }
 }
