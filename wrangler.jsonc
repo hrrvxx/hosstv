@@ -1,0 +1,6 @@
+{
+  // Cloudflare deploys this on every push to main. The name has to match the worker's.
+  "name": "hosstv",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01"
+}
