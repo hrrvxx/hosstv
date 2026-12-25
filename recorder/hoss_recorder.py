@@ -122,6 +122,7 @@ class Recorder:
         self.lock = threading.RLock()
         self.items = {}
         self.stops = {}         # id: an Event that ends that recording early
+        self.wanted = {}        # id: how long to keep the parts of a finished one
         try:
             self.items = {r["id"]: r for r in json.loads(self.memory.read_text("utf-8"))}
         except FileNotFoundError:
@@ -186,6 +187,7 @@ class Recorder:
                 return True, "Won't be recorded."
             if ident in self.stops:
                 self.stops[ident].set()
+                self.change(item, status=FINISHING)
                 return True, "Stopped. What was recorded so far is kept."
         return False, "That one has already finished."
 
@@ -250,7 +252,16 @@ class Recorder:
                     self.launch(item)
                 else:
                     item["note"] = "Waiting. %d others are recording." % AT_ONCE
+            self.tidy()
             time.sleep(2)
+
+    def tidy(self):
+        """Deletes the parts of recordings that are one file now, once nobody is watching them."""
+        for item in list(self.items.values()):
+            if item["status"] == DONE and item["file"] and item.get("parts") and self.wanted.get(item["id"], 0) < time.time():
+                shutil.rmtree(item["parts"], ignore_errors=True)
+                self.wanted.pop(item["id"], None)
+                self.change(item, parts="")
 
     def launch(self, item):
         with self.lock:
@@ -374,8 +385,9 @@ class Recorder:
                 "-movflags", "+faststart", making], stdout=subprocess.DEVNULL, stderr=errors).returncode == 0
         if made and os.path.getsize(making) > folder_size(parts, "part*.ts") * 0.6:
             os.replace(making, target)
-            shutil.rmtree(parts, ignore_errors=True)
-            self.change(item, status=DONE, file=target, parts="", size=os.path.getsize(target), seconds=seconds)
+            # Someone may be watching the parts, so they go later. See tidy().
+            self.wanted[item["id"]] = max(self.wanted.get(item["id"], 0), time.time() + 60)
+            self.change(item, status=DONE, file=target, size=os.path.getsize(target), seconds=seconds)
         else:
             # Keep the parts. The app can play them as they are.
             if os.path.exists(making):
@@ -455,6 +467,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             parts = item and item.get("parts")
             if not parts:
                 return self.answer(404, {"ok": False, "message": "Not found."})
+            self.recorder.wanted[found[1]] = time.time() + 3600
             if found[2] != "index.m3u8":
                 return self.send_file(os.path.join(parts, found[2]), "video/mp2t")
             try:
