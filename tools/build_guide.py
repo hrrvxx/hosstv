@@ -22,6 +22,7 @@ import time
 import urllib.request
 from collections import Counter
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from xml.etree.ElementTree import iterparse
 
 SHARE = "https://epgshare01.online/epgshare01/epg_ripper_%s.xml.gz"
@@ -38,6 +39,8 @@ SOURCES = {
     "fr": SHARE % "FR1",
     "stations": SHARE % "US_LOCALS1",
 }
+# The City of Austin's own programming calendar, for ATXN 1, 2 and 3.
+CITY = "https://calendar.google.com/calendar/ical/cityofaustintv%40gmail.com/public/basic.ics"
 HOURS = 40          # how far ahead to write; the app browses 24
 SHORT = 6 * 60      # anything shorter joins the show before it
 MIN_CHANNELS = 60   # fewer than this means the listings are broken: keep the old file
@@ -110,6 +113,42 @@ def work(job):
     except Exception as e:  # one broken file mustn't stop the rest
         print(f"{name}: {e}", file=sys.stderr)
         return name, {}
+
+
+def city_shows(folder):
+    """{"atxn1": [[start, end, title, ""]], ...} from titles like "City Council - ATXN 1 (Captioned)"."""
+    path = os.path.join(folder, "city.ics")
+    try:
+        if not os.path.exists(path):
+            ask = urllib.request.Request(CITY, headers={"User-Agent": "guide-builder/1.0"})
+            with urllib.request.urlopen(ask, timeout=120) as reply:
+                body = reply.read()
+            with open(path, "wb") as out:
+                out.write(body)
+        text = open(path, encoding="utf-8").read()
+    except OSError as e:
+        print(f"city: {e}", file=sys.stderr)
+        return {}
+    found = {}
+    for event in re.sub(r"\r?\n[ \t]", "", text).split("BEGIN:VEVENT")[1:]:
+        # Repeating entries are skipped: they would need working out, and meetings get cancelled.
+        if "\nRRULE" in event or "STATUS:CANCELLED" in event:
+            continue
+        times = [re.search(rf"^{k}(?:;TZID=([^:;]+))?:(\d{{8}}T\d{{6}})(Z?)", event, re.M) for k in ("DTSTART", "DTEND")]
+        title = re.search(r"^SUMMARY:(.*)", event, re.M)
+        channels = re.findall(r"ATXN ?([123])", title[1]) if title else []
+        if not channels or None in times:
+            continue
+        try:
+            start, end = [int(datetime.strptime(t[2], "%Y%m%dT%H%M%S").replace(
+                tzinfo=ZoneInfo("UTC" if t[3] else t[1] or "America/Chicago")).timestamp()) for t in times]
+        except (ValueError, KeyError):
+            continue
+        name = re.sub(r"\\([,;\\])", r"\1", title[1])
+        name = re.sub(r"\s*[-/]?\s*(LIVE)?\s*[-/]?\s*ATXN ?[123].*$", "", name).strip(" -/")
+        for n in channels:
+            found.setdefault("atxn" + n, []).append([start, end, name, ""])
+    return found
 
 
 def tidy(show):
@@ -227,6 +266,9 @@ def main():
     filler = shared([guide[i] for i in plan["gray_shared"]], 4)
     for id in plan["gray"]:
         guide[id] = fill(newscasts(id), filler)
+
+    for id, found in city_shows(folder).items():
+        guide[id] = clean(found)
 
     now = int(time.time())
     made = now - now % 3600
