@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""Records live channels for the HOSS.TV app.
+
+A Roku app can't record: it stops when you leave it, and it can't write to a USB
+drive. This small program does the recording on something that stays on, such as a
+NAS or a PC. The app finds it on your home network and tells it what to record.
+
+    python3 hoss_recorder.py --save "NAS=/recordings" --save "USB drive=/usb"
+
+Needs Python 3.8 or later and ffmpeg, and nothing else. It answers only devices on
+your home network, and it has no password, so never open its port to the internet.
+"""
+import argparse
+import ctypes
+import datetime
+import http.server
+import ipaddress
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import string
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+VERSION = 1
+PORT = 8790
+FOLDER = "HOSS.TV Recordings"
+LINEUP = "https://raw.githubusercontent.com/hrrvxx/hosstv/main/lineup.json"
+AGENT = "Mozilla/5.0 (HOSS.TV recorder)"
+EARLY = 30              # start this many seconds before the listed time
+LATE = 120              # and stop this many after, as shows often run over
+LONGEST = 12 * 3600
+AT_ONCE = 4             # recordings running together
+MB = 1024 * 1024
+SPARE = 2048 * MB       # don't start with less free space than this
+LOWEST = 500 * MB       # and stop if it falls below this
+STALLED = 60            # seconds without anything new before starting over
+WAITING, RECORDING, FINISHING, DONE, FAILED = "scheduled", "recording", "finishing", "done", "failed"
+
+
+def log(*words):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *words, flush=True)
+
+
+def whole(value, fallback=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
+def file_name(text):
+    """A name every kind of drive accepts."""
+    text = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(text))
+    return re.sub(r"\s+", " ", text).strip(" .")[:90] or "Recording"
+
+
+# ---------- Where recordings go ----------
+
+class Places:
+    """The folders given with --save, and any USB drive plugged into this machine."""
+
+    def __init__(self, given):
+        self.given = given
+
+    def all(self):
+        found = [{"id": name, "name": name, "path": path} for name, path in self.given]
+        taken = {os.path.realpath(p["path"]) for p in found}
+        for name, path in usb_drives():
+            if os.path.realpath(path) not in taken:
+                found.append({"id": "usb:" + name, "name": name, "path": path})
+        ready = []
+        for place in found:
+            try:
+                place["free"] = shutil.disk_usage(place["path"]).free
+            except OSError:
+                continue            # unplugged, or not mounted
+            if os.access(place["path"], os.W_OK):
+                ready.append(place)
+        return ready
+
+    def pick(self, wanted):
+        """The place asked for, or else the first there is."""
+        ready = self.all()
+        for place in ready:
+            if place["id"] == wanted:
+                return place
+        return ready[0] if ready else None
+
+
+def usb_drives():
+    if os.name == "nt":
+        kernel = ctypes.windll.kernel32
+        for letter in string.ascii_uppercase:
+            root = letter + ":\\"
+            if kernel.GetDriveTypeW(root) == 2 and os.path.isdir(root):     # 2: removable
+                yield "USB drive " + letter, root
+        return
+    for top in ("/media", "/run/media", "/Volumes"):
+        for depth in ("*", "*/*"):
+            for path in sorted(Path(top).glob(depth)) if os.path.isdir(top) else []:
+                try:
+                    if path.is_mount() and os.stat(path).st_dev != os.stat("/").st_dev:
+                        yield "USB drive " + path.name, str(path)
+                except OSError:
+                    pass
+
+
+# ---------- Recording ----------
+
+class Recorder:
+    def __init__(self, places, ffmpeg, lineup, memory):
+        self.places, self.ffmpeg, self.lineup, self.memory = places, ffmpeg, lineup, Path(memory)
+        self.lock = threading.RLock()
+        self.items = {}
+        self.stops = {}         # id: an Event that ends that recording early
+        try:
+            self.items = {r["id"]: r for r in json.loads(self.memory.read_text("utf-8"))}
+        except FileNotFoundError:
+            pass
+        except (ValueError, KeyError, TypeError, OSError) as e:
+            log("Couldn't read the saved list, so starting a new one:", e)
+            try:
+                os.replace(self.memory, str(self.memory) + ".bad")
+            except OSError:
+                pass
+
+    def save(self):
+        with self.lock:
+            fresh = Path(str(self.memory) + ".new")
+            fresh.parent.mkdir(parents=True, exist_ok=True)
+            fresh.write_text(json.dumps(list(self.items.values()), indent=1), "utf-8")
+            os.replace(fresh, self.memory)
+
+    def change(self, item, **news):
+        with self.lock:
+            item.update(news)
+            self.save()
+
+    # What the app can ask for. Each returns (worked, message).
+
+    def add(self, ask):
+        url = str(ask.get("url", ""))
+        if not re.match(r"https?://[^\s]+$", url):
+            return False, "That channel can't be recorded."
+        now = int(time.time())
+        start, finish = whole(ask.get("start")), whole(ask.get("finish"))
+        start = max(start, now)
+        if finish <= start:
+            return False, "That show is already over."
+        if finish - start > LONGEST or start > now + 14 * 86400:
+            return False, "That's too long, or too far ahead."
+        title = str(ask.get("title") or ask.get("channel") or "Recording")[:200]
+        with self.lock:
+            for r in self.items.values():
+                if r["url"] == url and r["status"] in (WAITING, RECORDING) and r["title"] == title and r["finish"] == finish:
+                    return True, "Already set to record."
+            ident = "%x" % time.time_ns()
+            self.items[ident] = {
+                "id": ident, "url": url, "title": title, "episode": str(ask.get("episode") or "")[:200],
+                "channel": str(ask.get("channel") or "")[:80], "channel_id": str(ask.get("channel_id") or "")[:80],
+                "start": start, "finish": finish, "place": str(ask.get("place") or "")[:200],
+                "status": WAITING, "note": "", "file": "", "size": 0, "seconds": 0,
+            }
+            self.save()
+        log("Set to record:", title)
+        return True, "Recording now." if start <= now + EARLY else "Set to record."
+
+    def stop(self, ident):
+        """Drops one that hasn't begun. One under way ends now, and is kept."""
+        with self.lock:
+            item = self.items.get(ident)
+            if not item:
+                return False, "That recording isn't there any more."
+            if item["status"] == WAITING:
+                del self.items[ident]
+                self.save()
+                return True, "Won't be recorded."
+            if ident in self.stops:
+                self.stops[ident].set()
+                return True, "Stopped. What was recorded so far is kept."
+        return False, "That one has already finished."
+
+    def delete(self, ident):
+        with self.lock:
+            item = self.items.get(ident)
+            if not item:
+                return False, "That recording isn't there any more."
+            if item["status"] in (RECORDING, FINISHING):
+                return False, "Stop it first, then delete it once it's finished."
+            for path in (item["file"], item.get("parts", "")):
+                try:
+                    if path and os.path.isdir(path):
+                        shutil.rmtree(path)
+                    elif path:
+                        os.remove(path)
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    return False, "Couldn't delete the file: %s" % (e.strerror or e)
+            del self.items[ident]
+            self.save()
+        log("Deleted:", item["title"])
+        return True, "Deleted."
+
+    def listing(self):
+        with self.lock:
+            rows = [dict(r) for r in self.items.values()]
+        shown = []
+        for r in rows:
+            row = {k: r[k] for k in ("id", "title", "episode", "channel", "channel_id", "start", "finish", "status", "note", "size", "seconds")}
+            row["play"], row["format"] = "", ""
+            if r["status"] == DONE and r["file"] and os.path.exists(r["file"]):
+                row["play"], row["format"] = "/hoss/file/%s.mp4" % r["id"], "mp4"
+            elif r["status"] == DONE and not r["file"] and os.path.exists(os.path.join(r.get("parts", ""), "index.m3u8")):
+                row["play"], row["format"] = "/hoss/parts/%s/index.m3u8" % r["id"], "hls"
+            elif r["status"] == DONE:
+                row["note"] = "The file isn't there. Is its drive plugged in?"
+            elif r["status"] == RECORDING and r["size"] > 0:
+                row["play"], row["format"] = "/hoss/parts/%s/index.m3u8" % r["id"], "hls"
+            shown.append(row)
+        return shown
+
+    # The work itself.
+
+    def run(self):
+        """Picks up where it left off, then watches the clock."""
+        for item in list(self.items.values()):
+            if item["status"] in (RECORDING, FINISHING):
+                if item["status"] == RECORDING and item["finish"] + LATE > time.time() + 10:
+                    self.launch(item)
+                else:
+                    threading.Thread(target=self.finish, args=(item,), daemon=True).start()
+        while True:
+            now = time.time()
+            with self.lock:
+                due = [r for r in self.items.values() if r["status"] == WAITING and r["start"] - EARLY <= now]
+            for item in sorted(due, key=lambda r: r["start"]):
+                if item["finish"] <= now:
+                    self.change(item, status=FAILED, note="The recorder wasn't running at the time.")
+                elif len(self.stops) < AT_ONCE:
+                    self.launch(item)
+                else:
+                    item["note"] = "Waiting. %d others are recording." % AT_ONCE
+            time.sleep(2)
+
+    def launch(self, item):
+        with self.lock:
+            self.stops[item["id"]] = threading.Event()
+            self.change(item, status=RECORDING, note="")
+        threading.Thread(target=self.record, args=(item,), daemon=True).start()
+
+    def address(self, item):
+        """Stations move their streams, so look the channel up again first."""
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.lineup, headers={"User-Agent": AGENT}), timeout=15) as r:
+                for ch in json.load(r)["channels"]:
+                    if ch.get("id") == item["channel_id"] and re.match(r"https?://", ch.get("live_url", "")):
+                        return ch["live_url"]
+        except Exception:
+            pass
+        return item["url"]
+
+    def record(self, item):
+        stop = self.stops[item["id"]]
+        try:
+            self.capture(item, stop)
+        except Exception as e:
+            log("Trouble recording", item["title"], repr(e))
+            item["note"] = "The recording stopped early: %s" % e
+        try:
+            self.finish(item)
+        finally:
+            with self.lock:
+                self.stops.pop(item["id"], None)
+
+    def capture(self, item, stop):
+        parts = item.get("parts")
+        if not (parts and os.path.isdir(parts)):
+            place = self.places.pick(item["place"])
+            if not place:
+                item["note"] = "There's nowhere to save to. Is the drive plugged in?"
+                return
+            if place["free"] < SPARE:
+                item["note"] = "%s is nearly full." % place["name"]
+                return
+            if item["place"] and place["id"] != item["place"]:
+                item["note"] = "Saved to %s, as the place you picked wasn't there." % place["name"]
+            parts = os.path.join(place["path"], FOLDER, ".recording-" + item["id"])
+            os.makedirs(parts, exist_ok=True)
+            self.change(item, parts=parts)
+        url, until, tries = self.address(item), item["finish"] + LATE, 0
+        log("Recording", item["title"], "from", item["channel"])
+        while time.time() < until and not stop.is_set():
+            if tries:
+                stop.wait(min(5 * tries, 30))
+                if tries % 3 == 0:
+                    url = self.address(item)
+            tries += 1
+            if time.time() >= until or stop.is_set():
+                break
+            before = folder_size(parts)
+            self.one_go(item, stop, url, parts, until)
+            if folder_size(parts) > before:
+                tries = 1
+            if shutil.disk_usage(parts).free < LOWEST:
+                item["note"] = "Stopped early, as the drive is full."
+                break
+
+    def one_go(self, item, stop, url, parts, until):
+        """Runs ffmpeg until the show ends, it fails, or nothing new arrives."""
+        command = [
+            self.ffmpeg, "-hide_banner", "-loglevel", "error", "-user_agent", AGENT, "-rw_timeout", "20000000",
+            # Only the web: a stream must never be able to point at files on this machine.
+            "-protocol_whitelist", "http,https,tcp,tls,crypto,httpproxy",
+            "-i", url, "-sn", "-dn", "-c", "copy", "-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
+            "-hls_playlist_type", "event", "-hls_flags", "append_list+temp_file",
+            "-hls_segment_filename", os.path.join(parts, "part%06d.ts"), os.path.join(parts, "index.m3u8")]
+        with open(os.path.join(parts, "log.txt"), "ab") as errors:
+            job = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors,
+                                   preexec_fn=end_with_parent if sys.platform == "linux" else None)
+        size, moved = folder_size(parts), time.time()
+        while job.poll() is None:
+            stop.wait(2)
+            now, latest = time.time(), folder_size(parts)
+            if latest != size:
+                size, moved = latest, now
+                item["size"] = size
+            full = shutil.disk_usage(parts).free < LOWEST
+            if stop.is_set() or now >= until or full or now - moved > STALLED:
+                break
+        if job.poll() is None:
+            try:
+                job.communicate(b"q", timeout=15)       # lets it write the last part
+            except (subprocess.TimeoutExpired, OSError):
+                job.kill()
+                job.wait()
+
+    def finish(self, item):
+        """Joins the parts into one MP4, which any player can open."""
+        parts = item.get("parts", "")
+        playlist = os.path.join(parts, "index.m3u8") if parts else ""
+        if not playlist or not os.path.exists(playlist) or not any(Path(parts).glob("part*.ts")):
+            if parts and os.path.isdir(parts):
+                shutil.rmtree(parts, ignore_errors=True)
+            self.change(item, status=FAILED, parts="", size=0, note=item["note"] or "The channel didn't come through.")
+            log("Nothing recorded for", item["title"])
+            return
+        self.change(item, status=FINISHING)
+        text = Path(playlist).read_text("utf-8")
+        if "#EXT-X-ENDLIST" not in text:
+            Path(playlist).write_text(text + "#EXT-X-ENDLIST\n", "utf-8")
+        seconds = round(sum(float(x) for x in re.findall(r"#EXTINF:([\d.]+)", text)))
+        when = datetime.datetime.fromtimestamp(item["start"]).strftime("%Y-%m-%d %H%M")
+        name = file_name(" - ".join(x for x in (item["title"], item["channel"]) if x)) + " " + when
+        folder = os.path.dirname(parts)
+        target = os.path.join(folder, name + ".mp4")
+        for n in range(2, 100):
+            if not os.path.exists(target):
+                break
+            target = os.path.join(folder, "%s (%d).mp4" % (name, n))
+        making = os.path.join(parts, "whole.mp4")
+        with open(os.path.join(parts, "log.txt"), "ab") as errors:
+            made = subprocess.run([
+                self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", playlist, "-c", "copy",
+                "-movflags", "+faststart", making], stdout=subprocess.DEVNULL, stderr=errors).returncode == 0
+        if made and os.path.getsize(making) > folder_size(parts, "part*.ts") * 0.6:
+            os.replace(making, target)
+            shutil.rmtree(parts, ignore_errors=True)
+            self.change(item, status=DONE, file=target, parts="", size=os.path.getsize(target), seconds=seconds)
+        else:
+            # Keep the parts. The app can play them as they are.
+            if os.path.exists(making):
+                os.remove(making)
+            self.change(item, status=DONE, file="", size=folder_size(parts), seconds=seconds)
+        log("Finished", item["title"])
+
+
+def end_with_parent():
+    """If the recorder is killed, Linux ends its ffmpeg too, so two never write to one folder."""
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)
+
+
+def folder_size(folder, pattern="part*.ts"):
+    total = 0
+    for f in Path(folder).glob(pattern):
+        try:
+            total += f.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+# ---------- Talking to the app ----------
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "HOSS.TV-recorder"
+    recorder = None
+    timeout = 60
+
+    def log_message(self, *args):
+        pass
+
+    def allowed(self):
+        """Home network only. Checking the name used keeps web pages in a browser out."""
+        client = ipaddress.ip_address(self.client_address[0].split("%")[0])
+        client = getattr(client, "ipv4_mapped", None) or client
+        if not (client.is_private or client.is_loopback or client.is_link_local):
+            return False
+        host = self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]")
+        try:
+            ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            return host == "localhost"
+
+    def answer(self, code, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        if not self.allowed():
+            return self.answer(403, {"ok": False, "message": "Home network only."})
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/hoss/list":
+            places = [{"id": p["id"], "name": p["name"], "free": p["free"] // MB} for p in self.recorder.places.all()]
+            return self.answer(200, {"app": "HOSS.TV recorder", "version": VERSION, "places": places, "recordings": self.recorder.listing()})
+        if path == "/":
+            return self.answer(200, b"HOSS.TV recorder is running. Open the DVR tab in the app.\n", "text/plain")
+        found = re.fullmatch(r"/hoss/file/([0-9a-f]+)\.mp4", path)
+        if found:
+            item = self.recorder.items.get(found[1])
+            return self.send_file(item and item["file"], "video/mp4")
+        found = re.fullmatch(r"/hoss/parts/([0-9a-f]+)/(index\.m3u8|part\d{6,}\.ts)", path)
+        if found:
+            item = self.recorder.items.get(found[1])
+            parts = item and item.get("parts")
+            if not parts:
+                return self.answer(404, {"ok": False, "message": "Not found."})
+            if found[2] != "index.m3u8":
+                return self.send_file(os.path.join(parts, found[2]), "video/mp2t")
+            try:
+                text = Path(parts, "index.m3u8").read_text("utf-8")
+            except OSError:
+                return self.answer(404, {"ok": False, "message": "Not found."})
+            # Always given as a finished show, so the Roku lets you pause, rewind and fast
+            # forward all of it. The app asks again when it gets to the end.
+            text = text.replace("#EXT-X-ENDLIST\n", "").replace("TYPE:EVENT", "TYPE:VOD") + "#EXT-X-ENDLIST\n"
+            return self.answer(200, text.encode(), "application/vnd.apple.mpegurl")
+        self.answer(404, {"ok": False, "message": "Not found."})
+
+    def do_POST(self):
+        # A web page can't send this header here without asking first, and it's never told yes.
+        if not self.allowed() or self.headers.get("X-Hoss") != "1":
+            self.close_connection = True
+            return self.answer(403, {"ok": False, "message": "Not allowed."})
+        size = whole(self.headers.get("Content-Length"))
+        try:
+            if not 0 < size <= 20000:
+                raise ValueError
+            ask = json.loads(self.rfile.read(size))
+            if not isinstance(ask, dict):
+                raise ValueError
+        except ValueError:
+            self.close_connection = True
+            return self.answer(400, {"ok": False, "message": "That request made no sense."})
+        action = {"/hoss/record": lambda: self.recorder.add(ask),
+                  "/hoss/stop": lambda: self.recorder.stop(str(ask.get("id"))),
+                  "/hoss/delete": lambda: self.recorder.delete(str(ask.get("id")))}.get(self.path)
+        if not action:
+            return self.answer(404, {"ok": False, "message": "Not found."})
+        ok, message = action()
+        self.answer(200, {"ok": ok, "message": message})
+
+    def send_file(self, path, kind):
+        """Sends all of a file, or the part asked for, which is how players skip around."""
+        try:
+            f = open(path or "", "rb")
+        except OSError:
+            return self.answer(404, {"ok": False, "message": "Not found."})
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            first, last, code = 0, size - 1, 200
+            asked = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+            if asked and (asked[1] or asked[2]):
+                if asked[1]:
+                    first, last = int(asked[1]), min(int(asked[2] or size), size - 1)
+                else:
+                    first = max(size - int(asked[2]), 0)
+                if first > last:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % size)
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
+                code = 206
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(last - first + 1))
+            if code == 206:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (first, last, size))
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            f.seek(first)
+            left = last - first + 1
+            try:
+                while left > 0:
+                    chunk = f.read(min(left, 256 * 1024))
+                    if not chunk:
+                        self.close_connection = True
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except OSError:
+                self.close_connection = True        # the player moved on
+
+
+def home_address():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))             # sends nothing
+            return s.getsockname()[0]
+        except OSError:
+            return "this machine's address"
+
+
+def main():
+    options = argparse.ArgumentParser(description="Records live channels for the HOSS.TV app.")
+    options.add_argument("--save", action="append", metavar="NAME=FOLDER", help="where to save; give it more than once for a choice")
+    options.add_argument("--port", type=int, default=PORT)
+    options.add_argument("--lineup", default=LINEUP, help="the channel list the app uses")
+    options.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "", help="where ffmpeg is, if it isn't found")
+    given = options.parse_args()
+    if not given.ffmpeg:
+        sys.exit("ffmpeg isn't installed. The recorder needs it to save video.")
+    places = []
+    for text in given.save or ["This computer=" + str(Path.home() / "Videos")]:
+        name, equals, path = text.partition("=")
+        if not equals:
+            name, path = "Recordings", text
+        path = os.path.abspath(os.path.expanduser(path))
+        if not given.save:
+            os.makedirs(path, exist_ok=True)
+        places.append((name.strip(), path))
+    memory = Path(places[0][1]) / FOLDER / ".recordings.json"
+    recorder = Recorder(Places(places), given.ffmpeg, given.lineup, memory)
+    recorder.save()     # finds out now, not at showtime, if the folder can't be written to
+    Handler.recorder = recorder
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", given.port), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=recorder.run, daemon=True).start()
+    log("HOSS.TV recorder is running at http://%s:%d" % (home_address(), given.port))
+    for name, path in places:
+        log("Saves to", name, "in", path)
+    if os.name == "nt":
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)      # keeps the PC awake
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

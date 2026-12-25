@@ -1,0 +1,23 @@
+# The HOSS.TV recorder, for a NAS or any computer with Docker.
+# Change the part before the colon under "volumes" to a folder of yours.
+services:
+  hosstv-recorder:
+    image: python:3.13-alpine
+    container_name: hosstv-recorder
+    restart: unless-stopped
+    ports:
+      - "8790:8790"
+    environment:
+      TZ: America/Chicago
+    volumes:
+      - /path/to/a/folder/on/your/nas:/nas
+      # For a USB drive too, remove the # here and in the line marked USB below.
+      # - /path/to/your/usb/drive:/usb
+    command:
+      - sh
+      - -c
+      - |
+        apk add --no-cache ffmpeg tzdata &&
+        wget -O /recorder.py https://raw.githubusercontent.com/hrrvxx/hosstv/main/recorder/hoss_recorder.py &&
+        exec python3 -u /recorder.py --save "NAS=/nas"
+    # USB: change the end of the last line to  --save "NAS=/nas" --save "USB drive=/usb"

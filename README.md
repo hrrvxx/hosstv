@@ -23,4 +23,20 @@ then **Run workflow**.
 `tools/channels.json` says where each channel's titles come from. A channel that isn't in there
 shows its own name in the guide instead.
 
+## Podcasts
+
+The same job runs `tools/build_podcasts.py`, which reads the newest episodes of the shows in
+`tools/podcasts.json` from the feeds their makers publish. To add a show, copy a line in that file
+and change it. The feed has to carry video: most big shows put only sound in theirs, and those are
+left out. **Actions** shows which shows worked on each run.
+
+## Recording
+
+The DVR needs a small program on a NAS or PC. See [recorder](recorder/README.md).
+
+## Cloudflare
+
+`worker/index.js` keeps a backup copy of these files on Cloudflare. It's put online by itself after
+each change here.
+
 This page is public, so don't add private or paid stream addresses, or anything with a password in it.

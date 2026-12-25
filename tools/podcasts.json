@@ -1,0 +1,21 @@
+{"shows": [
+  {"id": "twit", "title": "This Week in Tech", "about": "Leo Laporte and guests on the week's tech news. From TWiT.", "feed": "https://feeds.twit.tv/twit_video_hd.xml"},
+  {"id": "sn", "title": "Security Now", "about": "Steve Gibson explains hacks, privacy and staying safe online. From TWiT.", "feed": "https://feeds.twit.tv/sn_video_hd.xml"},
+  {"id": "ww", "title": "Windows Weekly", "about": "Paul Thurrott and Richard Campbell on Microsoft. From TWiT.", "feed": "https://feeds.twit.tv/ww_video_hd.xml"},
+  {"id": "mbw", "title": "MacBreak Weekly", "about": "The week in Apple news. From TWiT.", "feed": "https://feeds.twit.tv/mbw_video_hd.xml"},
+  {"id": "im", "title": "Intelligent Machines", "about": "AI, and the people making it. From TWiT.", "feed": "https://feeds.twit.tv/twig_video_hd.xml"},
+  {"id": "tnw", "title": "Tech News Weekly", "about": "Reporters on the tech stories they broke. From TWiT.", "feed": "https://feeds.twit.tv/tnw_video_hd.xml"},
+  {"id": "uls", "title": "Untitled Linux Show", "about": "Linux and open source news. From TWiT.", "feed": "https://feeds.twit.tv/uls_video_hd.xml"},
+  {"id": "hoai", "title": "Hands-On AI", "about": "Short lessons in using AI tools. From TWiT.", "feed": "https://feeds.twit.tv/hoai_video_hd.xml"},
+  {"id": "howin", "title": "Hands-On Windows", "about": "Short Windows tips from Paul Thurrott. From TWiT.", "feed": "https://feeds.twit.tv/howin_video_hd.xml"},
+  {"id": "dn", "title": "Democracy Now!", "about": "A daily hour of independent news and interviews.", "feed": "https://www.democracynow.org/podcast-video.xml"},
+  {"id": "dtns", "title": "Daily Tech News Show", "about": "The day's tech news in about half an hour, with Tom Merritt.", "feed": "https://feeds.feedburner.com/daily_tech_news_show"},
+  {"id": "gn", "title": "Great Night", "about": "Brian Brushwood and Justin Robert Young's late-night comedy show.", "feed": "https://greatnight.tv/feed/video"},
+  {"id": "giz", "title": "The Giz Wiz", "about": "MAD Magazine's Dick DeBartolo on odd gadgets.", "feed": "https://gizwiz.tv/feed/video"},
+  {"id": "auto", "title": "Autoline Daily", "about": "The day's news from the car industry, with John McElroy.", "feed": "https://www.autoline.tv/podcasts/feeds/autoline-daily-video.xml"},
+  {"id": "swn", "title": "Security Weekly News", "about": "A short roundup of computer security news.", "feed": "https://rss.libsyn.com/shows/81244/destinations/376663.xml"},
+  {"id": "ucsci", "title": "UCTV Science", "about": "Talks and lectures from the University of California.", "feed": "https://podcast.uctv.tv/uctv_video_science.rss"},
+  {"id": "uchlth", "title": "UCTV Health", "about": "Doctors and researchers from the University of California.", "feed": "https://podcast.uctv.tv/uctv_video_health.rss"},
+  {"id": "nf", "title": "NutritionFacts", "about": "Short videos on what food studies found, with Dr. Michael Greger.", "feed": "https://nutritionfacts.org/videos/feed/podcast/"},
+  {"id": "beer", "title": "BeerSmith", "about": "Home brewing, with Brad Smith and guests.", "feed": "https://beersmith.com/tv/category/podcast/feed/"}
+]}

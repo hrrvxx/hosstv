@@ -1,4 +1,4 @@
-# Keeps the TV listings for HOSS.TV up to date.
+# Keeps the TV listings and podcasts for HOSS.TV up to date.
 # The result goes on its own branch, "listings", which only ever holds the newest copy.
 name: TV listings
 
@@ -28,13 +28,18 @@ jobs:
         run: |
           mkdir -p out
           python3 tools/build_guide.py lineup.json out/guide.json "$RUNNER_TEMP/downloads"
-      - name: Put it on the listings branch
+      - name: Build podcasts.json
+        # If this fails, the listings still go out, with the podcasts from last time.
+        run: |
+          curl -sfL -o last.json "https://raw.githubusercontent.com/${{ github.repository }}/listings/podcasts.json" || true
+          python3 tools/build_podcasts.py tools/podcasts.json out/podcasts.json last.json || cp last.json out/podcasts.json || true
+      - name: Put them on the listings branch
         run: |
           cd out
           git init -q -b listings
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add guide.json
+          git add *.json
           git commit -q -m "TV listings, $(date -u '+%Y-%m-%d %H:%M') UTC"
           git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" listings
       - name: Keep the schedule on
