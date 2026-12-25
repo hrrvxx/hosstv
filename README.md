@@ -13,4 +13,14 @@ To remove a channel, delete its whole line. Every line in a list ends with a com
 
 If a mistake gets in, the app says so and keeps using the last list that worked.
 
+## Show titles in the guide
+
+Every three hours GitHub runs `tools/build_guide.py` by itself. It reads public TV listings, picks out
+these channels, and saves the result on the `listings` branch, where the app looks for it.
+There's nothing to do by hand. To run it right away, open **Actions**, then **TV listings**,
+then **Run workflow**.
+
+`tools/channels.json` says where each channel's titles come from. A channel that isn't in there
+shows its own name in the guide instead.
+
 This page is public, so don't add private or paid stream addresses, or anything with a password in it.

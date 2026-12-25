@@ -1,0 +1,45 @@
+# Keeps the TV listings for HOSS.TV up to date.
+# The result goes on its own branch, "listings", which only ever holds the newest copy.
+name: TV listings
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  push:
+    branches: [main]
+    paths: [lineup.json, "tools/**", ".github/workflows/listings.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: listings
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build guide.json
+        run: |
+          mkdir -p out
+          python3 tools/build_guide.py lineup.json out/guide.json "$RUNNER_TEMP/downloads"
+      - name: Put it on the listings branch
+        run: |
+          cd out
+          git init -q -b listings
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add guide.json
+          git commit -q -m "TV listings, $(date -u '+%Y-%m-%d %H:%M') UTC"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" listings
+      - name: Keep the schedule on
+        # GitHub switches off schedules after 60 quiet days unless they're renewed.
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/listings.yml/enable"
