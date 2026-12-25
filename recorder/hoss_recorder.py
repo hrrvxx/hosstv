@@ -101,8 +101,13 @@ def usb_drives():
         kernel = ctypes.windll.kernel32
         for letter in string.ascii_uppercase:
             root = letter + ":\\"
-            if kernel.GetDriveTypeW(root) == 2 and os.path.isdir(root):     # 2: removable
+            kind = kernel.GetDriveTypeW(root)
+            if letter + ":" == os.environ.get("SystemDrive", "C:").upper() or not os.path.isdir(root):
+                continue
+            if kind == 2:           # a USB stick
                 yield "USB drive " + letter, root
+            elif kind == 3:         # a hard drive, and Windows doesn't say here if it's on USB
+                yield "Drive " + letter, root
         return
     for top in ("/media", "/run/media", "/Volumes"):
         for depth in ("*", "*/*"):

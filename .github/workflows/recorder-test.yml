@@ -1,0 +1,53 @@
+# Tries the recorder on a real Windows PC: starts it as you would, then records a live channel.
+name: Recorder on Windows
+on:
+  push:
+    paths: ["recorder/**", ".github/workflows/recorder-test.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start it like on a new PC, then record
+        shell: pwsh
+        run: |
+          $dir = "C:\HOSS TV test"; mkdir $dir, "$dir\fake" | Out-Null
+          copy recorder\start-windows.bat, recorder\hoss_recorder.py $dir
+          # A new PC has no Python, only one that says to open the Store.
+          "@echo Python was not found`r`n@exit /b 9009" | Set-Content "$dir\fake\python.bat"
+          winget --version
+          $env:PATH = "$dir\fake;C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0;$env:LOCALAPPDATA\Microsoft\WindowsApps"
+          foreach ($try in 1, 2) {
+            $p = Start-Process cmd -ArgumentList '/c start-windows.bat < nul > log.txt 2>&1' -WorkingDirectory $dir -PassThru -WindowStyle Hidden
+            $up = $false
+            foreach ($n in 1..120) {
+              Start-Sleep 3
+              try { $list = Invoke-RestMethod http://localhost:8790/hoss/list -TimeoutSec 3; $up = $true; break } catch {}
+              if ($p.HasExited) { break }
+            }
+            echo "---- run $try"; Get-Content "$dir\log.txt" | Select-Object -Last 25
+            if ($up) { break }
+            # The second double-click happens in a new window, with the new PATH.
+            $env:PATH = "$dir\fake;" + [Environment]::GetEnvironmentVariable("PATH","Machine") + ";" + [Environment]::GetEnvironmentVariable("PATH","User")
+          }
+          if (-not $up) { throw "It didn't start" }
+          $list.places | Format-Table
+          $ch = (Get-Content lineup.json -Raw | ConvertFrom-Json).channels | Where-Object id -eq "kvue"
+          $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          $h = @{ "X-Hoss" = "1" }
+          $ask = @{ url = $ch.live_url; channel = "KVUE"; channel_id = "kvue"; title = 'Test: "News?"'; episode = ""; start = $now; finish = $now + 1800; place = "" } | ConvertTo-Json
+          Invoke-RestMethod http://localhost:8790/hoss/record -Method Post -Headers $h -ContentType application/json -Body $ask
+          Start-Sleep 40
+          $r = (Invoke-RestMethod http://localhost:8790/hoss/list).recordings[0]; $r
+          (Invoke-WebRequest ("http://localhost:8790" + $r.play)).Content.Length
+          Invoke-RestMethod http://localhost:8790/hoss/stop -Method Post -Headers $h -ContentType application/json -Body (@{ id = $r.id } | ConvertTo-Json)
+          Start-Sleep 20
+          $r = (Invoke-RestMethod http://localhost:8790/hoss/list).recordings[0]; $r
+          Get-ChildItem "$HOME\Videos" -Recurse -Force | Select-Object FullName, Length | Format-Table -Wrap
+          if ($r.status -ne "done" -or $r.format -ne "mp4" -or $r.seconds -lt 20) { throw "It didn't record properly" }
+          Invoke-RestMethod http://localhost:8790/hoss/delete -Method Post -Headers $h -ContentType application/json -Body (@{ id = $r.id } | ConvertTo-Json)
+          Get-Content "$dir\log.txt" | Select-Object -Last 8

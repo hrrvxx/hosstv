@@ -24,7 +24,8 @@ Set it up once. After that, everything is done from the TV.
 2. Double-click it. It installs Python and ffmpeg if they're missing, then may ask you to run it
    once more.
 3. When Windows asks about the firewall, allow **private networks**.
-4. Leave the window open. The PC has to stay on to record.
+4. Leave the window open. It keeps the PC awake, but don't put it to sleep yourself or close a
+   laptop's lid.
 
 Recordings go in your **Videos** folder. USB drives plugged into the PC show up by themselves.
 
