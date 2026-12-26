@@ -56,7 +56,7 @@ recordings go in, and any USB or extra drives. They show up in the app's **Netwo
 not to change. It shares only videos, music and photos, and leaves out anything hidden. Anyone on your
 home network can see them.
 
-- To share another folder, add `--share "Name=C:\\path\\to\\folder"` when starting it.
+- To share another folder, add `--share "Name=C:\path\to\folder"` when starting it.
 - To share nothing, add `--no-share`.
 - Videos need to be H.264 (or HEVC on newer Rokus), in MP4, MOV or MKV. AVI and WMV won't play.
 
