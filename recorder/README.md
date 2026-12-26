@@ -27,6 +27,8 @@ Set it up once. After that, everything is done from the TV.
 4. Leave the window open. It keeps the PC awake, but don't put it to sleep yourself or close a
    laptop's lid.
 
+To update the recorder, close its window and double-click the file again. It always gets the newest one.
+
 Recordings go in your **Videos** folder. USB drives plugged into the PC show up by themselves.
 
 ## On a Mac, Linux or Raspberry Pi
@@ -46,6 +48,17 @@ Use `--save` more than once to have a choice of places on the TV.
 
 A show can be watched while it's still recording. Finished ones are ordinary MP4 files, in a folder
 named *HOSS.TV Recordings*, so other players can open them too.
+
+## Your own videos, music and photos
+
+The recorder also shares this machine's **Videos**, **Music** and **Pictures** folders, the folders
+recordings go in, and any USB or extra drives. They show up in the app's **Network** tab, to play but
+not to change. It shares only videos, music and photos, and leaves out anything hidden. Anyone on your
+home network can see them.
+
+- To share another folder, add `--share "Name=C:\\path\\to\\folder"` when starting it.
+- To share nothing, add `--no-share`.
+- Videos need to be H.264 (or HEVC on newer Rokus), in MP4, MOV or MKV. AVI and WMV won't play.
 
 ## Good to know
 

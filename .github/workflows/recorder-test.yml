@@ -19,6 +19,9 @@ jobs:
           copy recorder\start-windows.bat, recorder\hoss_recorder.py $dir
           # A new PC has no Python, only one that says to open the Store.
           "@echo Python was not found`r`n@exit /b 9009" | Set-Content "$dir\fake\python.bat"
+          $env:HOSS_NO_UPDATE = "1"     # test this version, not the one already online
+          mkdir "$HOME\Videos\Family & Friends" -Force | Out-Null
+          [IO.File]::WriteAllBytes("$HOME\Videos\Family & Friends\Lake Trip.mp4", (New-Object byte[] 5000))
           winget --version
           $env:PATH = "$dir\fake;C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0;$env:LOCALAPPDATA\Microsoft\WindowsApps"
           foreach ($try in 1, 2) {
@@ -36,6 +39,21 @@ jobs:
           }
           if (-not $up) { throw "It didn't start" }
           $list.places | Format-Table
+          function Browse($id) {
+            $body = "<s:Envelope xmlns:s='x'><s:Body><u:Browse xmlns:u='y'><ObjectID>$id</ObjectID><StartingIndex>0</StartingIndex><RequestedCount>200</RequestedCount></u:Browse></s:Body></s:Envelope>"
+            $reply = [xml](Invoke-WebRequest http://localhost:8790/dlna/folders -Method Post -ContentType "text/xml" -Body $body).Content
+            ([xml]$reply.Envelope.Body.BrowseResponse.Result)."DIDL-Lite"
+          }
+          $top = (Browse "0").container; $top | Format-Table id, title
+          $videos = (Browse ($top | Where-Object title -eq "Videos").id).container; $videos | Format-Table id, title
+          $file = (Browse ($videos | Where-Object title -eq "Family & Friends").id).item.res; $file
+          $got = (Invoke-WebRequest $file."#text" -Headers @{ Range = "bytes=1000-1999" }).RawContentLength
+          if ($got -ne 1000) { throw "The shared file didn't come through: $got" }
+          $udp = New-Object Net.Sockets.UdpClient; $udp.Client.ReceiveTimeout = 4000
+          $call = [Text.Encoding]::ASCII.GetBytes("M-SEARCH * HTTP/1.1`r`nHOST: 239.255.255.250:1900`r`nMAN: `"ssdp:discover`"`r`nMX: 2`r`nST: urn:schemas-upnp-org:device:MediaServer:1`r`n`r`n")
+          $udp.Send($call, $call.Length, "239.255.255.250", 1900) | Out-Null
+          $from = New-Object Net.IPEndPoint([Net.IPAddress]::Any, 0)
+          try { [Text.Encoding]::ASCII.GetString($udp.Receive([ref]$from)) } catch { "No answer to a search: $_" }
           $ch = (Get-Content lineup.json -Raw | ConvertFrom-Json).channels | Where-Object id -eq "kvue"
           $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           $h = @{ "X-Hoss" = "1" }

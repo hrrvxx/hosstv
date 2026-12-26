@@ -9,8 +9,12 @@ NAS or a PC. The app finds it on your home network and tells it what to record.
 
 Needs Python 3.8 or later and ffmpeg, and nothing else. It answers only devices on
 your home network, and it has no password, so never open its port to the internet.
+
+It also shares the videos, music and photos on this machine and its USB drives with the
+app's Network tab, to look at but not to change. Add --no-share to turn that off.
 """
 import argparse
+import base64
 import ctypes
 import datetime
 import http.server
@@ -28,9 +32,11 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
+from xml.sax.saxutils import escape, unescape
 
-VERSION = 1
+VERSION = 2
 PORT = 8790
 FOLDER = "HOSS.TV Recordings"
 LINEUP = "https://raw.githubusercontent.com/hrrvxx/hosstv/main/lineup.json"
@@ -117,6 +123,206 @@ def usb_drives():
                         yield "USB drive " + path.name, str(path)
                 except OSError:
                     pass
+
+
+# ---------- Sharing videos, music and photos ----------
+# The app's Network tab understands media servers (DLNA), so this is a small one.
+
+MEDIA = {
+    "mp4": "video/mp4", "m4v": "video/x-m4v", "mov": "video/quicktime", "mkv": "video/x-matroska", "webm": "video/webm",
+    "mp3": "audio/mpeg", "m4a": "audio/mp4", "aac": "audio/aac", "flac": "audio/flac", "ogg": "audio/ogg", "wav": "audio/wav",
+    "aif": "audio/x-aiff", "aiff": "audio/x-aiff", "mka": "audio/x-matroska",
+    "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif", "bmp": "image/bmp", "webp": "image/webp",
+    # A Roku can't play these. They're listed so that the app can say so.
+    "avi": "video/x-msvideo", "wmv": "video/x-ms-wmv", "mpg": "video/mpeg", "mpeg": "video/mpeg", "flv": "video/x-flv", "wma": "audio/x-ms-wma",
+}
+SERVER_KIND = "urn:schemas-upnp-org:device:MediaServer:1"
+FOLDERS_KIND = "urn:schemas-upnp-org:service:ContentDirectory:1"
+SSDP = ("239.255.255.250", 1900)
+
+
+def media_type(name):
+    return MEDIA.get(name.rpartition(".")[2].lower(), "") if "." in name else ""
+
+
+def private(name, stat):
+    """Hidden and system things stay out of sight, and so do recordings under way."""
+    return name.startswith((".", "$")) or name == "System Volume Information" or bool(getattr(stat, "st_file_attributes", 0) & 6)
+
+
+def home_folders():
+    """Videos, Music and Pictures, wherever they've been moved to."""
+    if os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+                for name, value in (("Videos", "My Video"), ("Music", "My Music"), ("Pictures", "My Pictures")):
+                    try:
+                        yield name, os.path.expandvars(winreg.QueryValueEx(key, value)[0])
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    for name in ("Videos", "Movies", "Music", "Pictures"):
+        yield name, str(Path.home() / name)
+
+
+class Shares:
+    """What the Network tab can see. A folder or file is known by its share and the path within it."""
+
+    def __init__(self, places, more, on=True):
+        self.places, self.more, self.on = places, more, on
+
+    def roots(self):
+        found, taken = {}, []
+        if not self.on:
+            return found
+        for name, path in [*self.more, *home_folders(), *self.places.given, *usb_drives()]:
+            try:
+                real = os.path.realpath(path)
+                if name in found or not os.path.isdir(real) or any(os.path.normcase(real) == t for t in taken):
+                    continue
+            except OSError:
+                continue
+            found[name] = real
+            taken.append(os.path.normcase(real))
+        return found
+
+    @staticmethod
+    def token(parts):
+        return base64.urlsafe_b64encode(json.dumps(parts).encode()).decode().rstrip("=")
+
+    @staticmethod
+    def within(path, root):
+        path, root = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(root))
+        return os.path.commonpath([path, root]) == root
+
+    def find(self, token):
+        """The real path of something shared, or None. Nothing outside a share can be reached."""
+        try:
+            parts = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+            if not isinstance(parts, list) or not parts or not all(isinstance(p, str) for p in parts):
+                return None
+            path = root = self.roots().get(parts[0])
+            if not root:
+                return None
+            for name in parts[1:]:
+                if name in ("", ".", "..") or re.search(r'[/\x00]' if os.name != "nt" else r'[\\/:*?"<>|\x00-\x1f]', name):
+                    return None
+                path = os.path.join(path, name)
+                if private(name, os.stat(path)):
+                    return None
+            return (parts, os.path.realpath(path)) if self.within(path, root) else None
+        except (ValueError, OSError):
+            return None
+
+    def look(self, token):
+        """What's in a folder, as (name, token, media type or "" for a folder, size)."""
+        if token == "0":
+            return [(name, self.token([name]), "", 0) for name in self.roots()]
+        found = self.find(token)
+        if not found:
+            return None
+        parts, folder = found
+        rows = []
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        stat = entry.stat()
+                        if private(entry.name, stat) or (entry.is_symlink() and not self.within(entry.path, folder)):
+                            continue
+                        if entry.is_dir():
+                            rows.append((entry.name, self.token(parts + [entry.name]), "", 0))
+                        elif media_type(entry.name):
+                            rows.append((entry.name, self.token(parts + [entry.name]), media_type(entry.name), stat.st_size))
+                    except OSError:
+                        continue
+        except OSError:
+            return None
+        return sorted(rows, key=lambda r: (r[2] != "", r[0].lower()))
+
+
+def xml_text(text):
+    return escape(re.sub(r"[\x00-\x1f\ufffe\uffff]", " ", text), {'"': "&quot;"})
+
+
+def server_name():
+    return "HOSS.TV on " + (socket.gethostname().split(".")[0] or "this computer")
+
+
+def server_id():
+    node = uuid.getnode()
+    if node >> 40 & 1:
+        node = 0            # made up, and different every time
+    return "uuid:" + str(uuid.uuid5(uuid.NAMESPACE_DNS, "%s.%x.hosstv" % (socket.gethostname(), node)))
+
+
+def describe():
+    return ("""<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><specVersion><major>1</major><minor>0</minor></specVersion>
+<device><deviceType>%s</deviceType><friendlyName>%s</friendlyName><manufacturer>HOSS.TV</manufacturer><modelName>HOSS.TV recorder</modelName>
+<UDN>%s</UDN><serviceList><service><serviceType>%s</serviceType><serviceId>urn:upnp-org:serviceId:ContentDirectory</serviceId>
+<SCPDURL>/dlna/folders.xml</SCPDURL><controlURL>/dlna/folders</controlURL><eventSubURL></eventSubURL></service></serviceList></device></root>"""
+            % (SERVER_KIND, xml_text(server_name()), server_id(), FOLDERS_KIND))
+
+
+def browse(shares, body, address):
+    """Answers a media player asking what's in a folder. None if there's no such folder."""
+    def said(name, fallback):
+        found = re.search(r"<%s(?:\s[^>]*)?>([^<]*)</%s>" % (name, name), body)
+        return unescape(found[1].strip(), {"&#39;": "'", "&quot;": '"'}) if found else fallback
+    token = said("ObjectID", "0")
+    rows = shares.look(token)
+    if rows is None:
+        return None
+    start, count = max(whole(said("StartingIndex", 0)), 0), whole(said("RequestedCount", 0))
+    page = rows[start:start + (min(count, 500) if count > 0 else 500)]
+    listing = []
+    for name, ident, kind, size in page:
+        title = name.rpartition(".")[0] if kind else name
+        if not kind:
+            listing.append('<container id="%s" parentID="%s" restricted="1"><dc:title>%s</dc:title>'
+                           '<upnp:class>object.container.storageFolder</upnp:class></container>' % (ident, xml_text(token), xml_text(title)))
+            continue
+        what = {"video": "videoItem", "audio": "audioItem.musicTrack", "image": "imageItem.photo"}[kind.split("/")[0]]
+        listing.append('<item id="%s" parentID="%s" restricted="1"><dc:title>%s</dc:title><upnp:class>object.item.%s</upnp:class>'
+                       '<res protocolInfo="http-get:*:%s:*" size="%d">http://%s/dlna/file/%s.%s</res></item>'
+                       % (ident, xml_text(token), xml_text(title), what, kind, size, xml_text(address), ident, name.rpartition(".")[2].lower()))
+    didl = ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+            'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">%s</DIDL-Lite>' % "".join(listing))
+    return ('<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+            's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:BrowseResponse xmlns:u="%s"><Result>%s</Result>'
+            '<NumberReturned>%d</NumberReturned><TotalMatches>%d</TotalMatches><UpdateID>1</UpdateID></u:BrowseResponse></s:Body></s:Envelope>'
+            % (FOLDERS_KIND, escape(didl), len(page), len(rows)))
+
+
+def answer_searches(port):
+    """Replies when a media player on the home network calls out for media servers."""
+    try:
+        ears = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        ears.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            ears.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        ears.bind(("", SSDP[1]))
+    except OSError as e:
+        return log("Other players may not see the shared folders:", e)
+    for mine in {"0.0.0.0", home_address()}:
+        try:
+            ears.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(SSDP[0]) + socket.inet_aton(mine))
+        except OSError:
+            pass
+    while True:
+        try:
+            data, sender = ears.recvfrom(4096)
+            text = data.decode("latin-1")
+            who = ipaddress.ip_address(sender[0])
+            if not text.startswith("M-SEARCH") or SERVER_KIND not in text or not (who.is_private or who.is_loopback):
+                continue
+            ears.sendto(("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: http://%s:%d/dlna/server.xml\r\n"
+                         "SERVER: HOSS.TV UPnP/1.0 recorder/%d\r\nST: %s\r\nUSN: %s::%s\r\n\r\n"
+                         % (home_address(sender[0]), port, VERSION, SERVER_KIND, server_id(), SERVER_KIND)).encode(), sender)
+        except (OSError, ValueError):
+            time.sleep(0.2)
 
 
 # ---------- Recording ----------
@@ -422,6 +628,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "HOSS.TV-recorder"
     recorder = None
+    shares = None
     timeout = 60
 
     def log_message(self, *args):
@@ -462,6 +669,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"app": "HOSS.TV recorder", "version": VERSION, "places": places, "recordings": self.recorder.listing()})
         if path == "/":
             return self.answer(200, b"HOSS.TV recorder is running. Open the DVR tab in the app.\n", "text/plain")
+        if path == "/dlna/server.xml" and self.shares.on:
+            return self.answer(200, describe().encode("utf-8", "replace"), 'text/xml; charset="utf-8"')
+        found = re.fullmatch(r"/dlna/file/([\w-]+)\.\w+", path)
+        if found:
+            shared = self.shares.find(found[1])
+            kind = shared and media_type(shared[0][-1])
+            return self.send_file(shared[1] if kind else "", kind)
         found = re.fullmatch(r"/hoss/file/([0-9a-f]+)\.mp4", path)
         if found:
             item = self.recorder.items.get(found[1])
@@ -486,6 +700,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.answer(404, {"ok": False, "message": "Not found."})
 
     def do_POST(self):
+        if self.path == "/dlna/folders":
+            return self.show_folder()
         # A web page can't send this header here without asking first, and it's never told yes.
         if not self.allowed() or self.headers.get("X-Hoss") != "1":
             self.close_connection = True
@@ -507,6 +723,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(404, {"ok": False, "message": "Not found."})
         ok, message = action()
         self.answer(200, {"ok": ok, "message": message})
+
+    def show_folder(self):
+        size = whole(self.headers.get("Content-Length"))
+        if not self.allowed() or not 0 < size <= 100000 or "xml" not in self.headers.get("Content-Type", ""):
+            self.close_connection = True
+            return self.answer(403, {"ok": False, "message": "Not allowed."})
+        reply = browse(self.shares, self.rfile.read(size).decode("utf-8", "replace"), self.headers["Host"])
+        if reply is None:
+            return self.answer(500, b"No such folder.", "text/plain")
+        self.answer(200, reply.encode("utf-8", "replace"), 'text/xml; charset="utf-8"')
 
     def send_file(self, path, kind):
         """Sends all of a file, or the part asked for, which is how players skip around."""
@@ -552,10 +778,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.close_connection = True        # the player moved on
 
 
-def home_address():
+def home_address(toward="192.0.2.1"):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         try:
-            s.connect(("192.0.2.1", 9))             # sends nothing
+            s.connect((toward, 9))                  # sends nothing
             return s.getsockname()[0]
         except OSError:
             return "this machine's address"
@@ -567,6 +793,8 @@ def main():
     options.add_argument("--port", type=int, default=PORT)
     options.add_argument("--lineup", default=LINEUP, help="the channel list the app uses")
     options.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "", help="where ffmpeg is, if it isn't found")
+    options.add_argument("--share", action="append", metavar="NAME=FOLDER", default=[], help="another folder for the Network tab")
+    options.add_argument("--no-share", action="store_true", help="don't share videos, music and photos")
     given = options.parse_args()
     if not given.ffmpeg:
         sys.exit("ffmpeg isn't installed. The recorder needs it to save video.")
@@ -583,12 +811,17 @@ def main():
     recorder = Recorder(Places(places), given.ffmpeg, given.lineup, memory)
     recorder.save()     # finds out now, not at showtime, if the folder can't be written to
     Handler.recorder = recorder
+    more = [(name.strip(), os.path.abspath(os.path.expanduser(path))) for name, _, path in (s.partition("=") for s in given.share)]
+    Handler.shares = Shares(recorder.places, more, not given.no_share)
     server = http.server.ThreadingHTTPServer(("0.0.0.0", given.port), Handler)
     server.daemon_threads = True
     threading.Thread(target=recorder.run, daemon=True).start()
     log("HOSS.TV recorder is running at http://%s:%d" % (home_address(), given.port))
     for name, path in places:
         log("Saves to", name, "in", path)
+    if Handler.shares.on:
+        threading.Thread(target=answer_searches, args=(given.port,), daemon=True).start()
+        log("Shares with the Network tab:", ", ".join(Handler.shares.roots()) or "nothing yet")
     if os.name == "nt":
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)      # keeps the PC awake
     try:

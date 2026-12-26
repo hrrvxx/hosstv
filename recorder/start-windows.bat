@@ -21,7 +21,8 @@ if not defined PY goto again
 where ffmpeg >nul 2>nul
 if errorlevel 1 goto again
 
-if not exist hoss_recorder.py curl -fLo hoss_recorder.py https://raw.githubusercontent.com/hrrvxx/hosstv/main/recorder/hoss_recorder.py
+rem Gets the newest recorder each time. Without internet, the one already here will do.
+if not defined HOSS_NO_UPDATE curl -fsLo hoss_recorder.new https://raw.githubusercontent.com/hrrvxx/hosstv/main/recorder/hoss_recorder.py && move /y hoss_recorder.new hoss_recorder.py >nul
 if not exist hoss_recorder.py (
   echo Couldn't download the recorder. Check the internet connection and try again.
   goto done
