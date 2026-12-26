@@ -1,5 +1,5 @@
 @echo off
-rem Sets up and starts the HOSS.TV recorder. Double-click to run. Leave the window open.
+rem Sets up the HOSS.TV recorder to run in the background. Double-click once. It starts with Windows after that.
 setlocal
 title HOSS.TV recorder
 cd /d "%~dp0"
@@ -27,7 +27,7 @@ if not exist hoss_recorder.py (
   echo Couldn't download the recorder. Check the internet connection and try again.
   goto done
 )
-echo Starting the recorder. Leave this window open.
+echo Setting up the recorder. This takes about half a minute.
 %PY% hoss_recorder.py %*
 goto done
 

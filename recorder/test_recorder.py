@@ -1,7 +1,10 @@
 """Checks recording every episode of a show, and the shared places. Run: python3 recorder/test_recorder.py"""
-import json
+import datetime
+import http.server
+import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -122,7 +125,13 @@ class Series(unittest.TestCase):
         r.unfollow(ident)
         r.plan()
         self.assertEqual([i["status"] for i in r.items.values()], [h.DONE])
-        self.assertEqual(r.listing()[0]["series"], "")
+        self.assertEqual(r.listing()[0]["series"], ident)     # what it has stays together
+        self.assertTrue(r.followed()[0]["ended"])
+        self.follow(r)
+        self.assertEqual((len(r.series), r.followed()[0]["ended"], self.times(r)), (1, False, [3]))
+        r.unfollow(ident)
+        r.delete(r.listing()[0]["id"])
+        self.assertEqual((r.series, r.items), ({}, {}))
 
     def test_keeping_the_newest(self):
         r = self.make((1, 30, "Taxi"), (2, 30, "Taxi"), (3, 30, "Taxi"), (4, 30, "Taxi"))
@@ -136,6 +145,91 @@ class Series(unittest.TestCase):
         self.assertEqual(self.times(r, h.DONE), [2, 3])
         self.assertEqual([i["id"] in r.items for i in done], [False, True, True])
         self.assertEqual(self.times(r), [4])
+
+    def test_a_folder_for_each_show(self):
+        r = self.make((1, 30, "Taxi", "Pilot", "1.1"), (2, 30, "Taxi", "S1 E2", "1.2"), (4, 30, "Taxi: Live?"))
+        r.add({"url": "http://x/a.m3u8", "title": "Taxi", "channel": "C", "channel_id": "c", "start": self.now + HOUR, "finish": self.now + HOUR + 1800})
+        one = self.finish(r, 1)
+        one["file"] = one["file"] or str(Path(self.folder, h.FOLDER, "one.mp4"))
+        Path(one["file"]).parent.mkdir(exist_ok=True)
+        Path(one["file"]).write_bytes(b"x")
+        self.follow(r)
+        r.wanted.clear()
+        r.file_away()
+        where = Path(one["file"])
+        self.assertEqual((where.parent.name, where.parent.parent.name, where.exists()), ("Taxi", h.FOLDER, True))
+        self.assertTrue(where.name.startswith("Taxi "))
+        two = next(i for i in r.items.values() if i.get("key") == "1.2")
+        self.assertEqual(r.episode_name(two, next(iter(r.series.values()))), "Taxi - S01E02")
+        two["key"], two["episode"] = "12.104", "A/B: C?"
+        self.assertEqual(r.episode_name(two, next(iter(r.series.values()))), "Taxi - S12E104 - A B C")
+        self.assertEqual(os.path.basename(r.show_folder("/x", {"title": "Taxi: Live?"})), "Taxi Live")
+        r.delete(one["id"])
+        self.assertFalse(where.parent.exists())
+
+    def test_idle(self):
+        r = self.make((1, 30, "Taxi"))
+        self.follow(r)
+        self.assertTrue(r.idle())
+        r.served = time.time()
+        self.assertFalse(r.idle())
+        r.served = 0
+        next(iter(r.items.values()))["start"] = time.time() + 60
+        self.assertFalse(r.idle())
+
+    def check(self, *broken):
+        c = h.Checker(self.folder, "", lambda url: "No." if url in broken else "")
+        c.PAUSE = 0
+        c.channels = lambda: {n: {"id": n, "name": n.upper(), "live_url": n} for n in "abcde"}
+        return c
+
+    def test_checking_channels(self):
+        c = self.check("b")
+        self.assertEqual(c.due(), 1)
+        c.check()
+        self.assertEqual([d["name"] for d in c.report()["down"]], ["B"])
+        self.assertEqual(datetime.datetime.fromtimestamp(c.due()).hour, 4)
+        self.assertLess(0, c.due() - time.time())
+        self.assertLessEqual(c.due() - time.time(), 90000)
+        again = self.check()
+        self.assertEqual((list(again.down), again.last), (["b"], c.last))
+        again.try_down()
+        self.assertEqual(again.down, {})
+        self.assertTrue(again.set("weekly")[0])
+        self.assertGreater(again.due() - time.time(), 5 * 86400)
+        self.assertEqual(self.check().every, "weekly")
+        again.set("off")
+        self.assertEqual(again.due(), 0)
+        self.assertFalse(again.set("hourly")[0])
+
+    def test_internet_down_blames_nobody(self):
+        c = self.check("a", "b", "c")
+        c.check()
+        self.assertEqual((c.down, c.last), ({}, 0))
+        self.assertGreater(c.due(), time.time())
+
+    def test_what_counts_as_loading(self):
+        web = {"/ok.m3u8": b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow/a.m3u8\n", "/low/a.m3u8": b"#EXTM3U\n#EXTINF:6,\nold.ts\n#EXTINF:6,\nnew.ts\n",
+               "/low/new.ts": b"video", "/gone.m3u8": b"#EXTM3U\n#EXTINF:6,\nmissing.ts\n", "/none.m3u8": b"#EXTM3U\n#EXT-X-VERSION:3\n",
+               "/page.m3u8": b"<!DOCTYPE html><html>", "/loop.m3u8": b"#EXTM3U\n#EXT-X-STREAM-INF:X=1\nloop.m3u8\n"}
+
+        class Web(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.path in web else 404)
+                self.end_headers()
+                self.wfile.write(web.get(self.path, b""))
+
+            def log_message(self, *args):
+                pass
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Web) as s:
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+            os.environ["no_proxy"] = "127.0.0.1"
+            at = "http://127.0.0.1:%d/" % s.server_port
+            self.assertEqual(h.why_not(at + "ok.m3u8"), "")
+            for name in ("gone", "none", "page", "loop", "absent"):
+                self.assertNotEqual(h.why_not(at + name + ".m3u8"), "", name)
+            s.shutdown()
+        self.assertNotEqual(h.why_not("file:///etc/passwd"), "")
 
     def test_remembered_after_a_restart(self):
         r = self.make((1, 30, "Taxi"))

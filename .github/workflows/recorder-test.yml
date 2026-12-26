@@ -41,6 +41,19 @@ jobs:
           }
           if (-not $up) { throw "It didn't start" }
           $list.places | Format-Table
+          $home2 = "$HOME\HOSS.TV Recorder"; Get-ChildItem $home2 | Format-Table Name, Length
+          (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run)."HOSS.TV recorder"
+          function Mine { Get-CimInstance Win32_Process | Where-Object { $_.Name -like "py*" -and $_.CommandLine -like "*hoss_recorder.py*" } }
+          function Up { foreach ($n in 1..40) { try { return Invoke-RestMethod http://localhost:8790/hoss/list -TimeoutSec 3 } catch { Start-Sleep 1 } }; throw "It isn't answering" }
+          Mine | Format-Table ProcessId, Name, CommandLine -Wrap
+          if (@(Mine).Count -ne 2) { throw "Expected a keeper and a recorder" }
+          foreach ($m in Mine) { if ((Get-Process -Id $m.ProcessId).MainWindowHandle -ne 0) { throw "There's a window" } }
+          # After a crash it comes back.
+          Mine | Where-Object CommandLine -like "*--kept*" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+          Start-Sleep 2; Up | Out-Null; echo "Came back after a crash"
+          # Setting it up a second time replaces the first.
+          cmd /c "`"$home2\Start the recorder.bat`" < nul"
+          if (@(Mine).Count -ne 2) { Mine | Format-Table; throw "There are two of them" }
           function Browse($id) {
             $body = "<s:Envelope xmlns:s='x'><s:Body><u:Browse xmlns:u='y'><ObjectID>$id</ObjectID><StartingIndex>0</StartingIndex><RequestedCount>200</RequestedCount></u:Browse></s:Body></s:Envelope>"
             $reply = [xml](Invoke-WebRequest http://localhost:8790/dlna/folders -Method Post -ContentType "text/xml" -Body $body).Content
@@ -85,5 +98,45 @@ jobs:
           $r = (Invoke-RestMethod http://localhost:8790/hoss/list).recordings[0]; $r
           Get-ChildItem "$HOME\Videos" -Recurse -Force | Select-Object FullName, Length | Format-Table -Wrap
           if ($r.status -ne "done" -or $r.format -ne "mp4" -or $r.seconds -lt 20) { throw "It didn't record properly" }
-          Invoke-RestMethod http://localhost:8790/hoss/delete -Method Post -Headers $h -ContentType application/json -Body (@{ id = $r.id } | ConvertTo-Json)
-          Get-Content "$dir\log.txt" | Select-Object -Last 8
+          # Its show gets a folder once every episode is being recorded.
+          Ask "follow" @{ title = $r.title; channel = "KVUE"; channel_id = "kvue"; url = $ch.live_url; place = "" }
+          $kept = "$HOME\Videos\HOSS.TV Recordings\Test News"
+          foreach ($n in 1..45) { if (Test-Path "$kept\*.mp4") { break }; Start-Sleep 2 }
+          Get-ChildItem $kept | Format-Table Name, Length
+          if (-not (Test-Path "$kept\*.mp4")) { throw "It wasn't put in its show's folder" }
+          Ask "unfollow" @{ id = (Up).series[0].id }
+          if ((Up).series[0].ended -ne $true) { throw "The show's recordings didn't stay together" }
+          Ask "delete" @{ id = $r.id }
+          if (Test-Path $kept) { throw "The empty folder is still there" }
+      - name: Check every channel, for real
+        shell: pwsh
+        run: |
+          $h = @{ "X-Hoss" = "1" }
+          Invoke-RestMethod http://localhost:8790/hoss/checknow -Method Post -Headers $h -ContentType application/json -Body "{}"
+          foreach ($n in 1..60) { Start-Sleep 5; $c = (Invoke-RestMethod http://localhost:8790/hoss/list).checks; if (-not $c.running) { break } }
+          $c | Format-List every, last, next, count, note
+          $c.down | Format-Table id, name, why -Wrap
+          if ($c.count -lt 200 -or $c.running) { throw "The check didn't finish" }
+      - name: Updates itself, survives a bad update, and turns off
+        shell: pwsh
+        run: |
+          $home2 = "$HOME\HOSS.TV Recorder"; $new = "$home2\online.py"
+          function Up { foreach ($n in 1..60) { try { return Invoke-RestMethod http://localhost:8790/hoss/list -TimeoutSec 3 } catch { Start-Sleep 1 } }; throw "It isn't answering" }
+          function Until($version) { foreach ($n in 1..40) { if ((Up).version -eq $version) { echo "Now version $version"; return }; Start-Sleep 2 }; throw "Never got to version $version" }
+          $now = (Up).version
+          $text = [IO.File]::ReadAllText("$home2\hoss_recorder.py")
+          [IO.File]::WriteAllText($new, $text.Replace("VERSION = $now", "VERSION = 98"))
+          $env:HOSS_NO_UPDATE = ""; $env:HOSS_UPDATE_WAIT = "5"; $env:HOSS_NEWEST = "file:///" + $new.Replace("\", "/").Replace(" ", "%20")
+          cmd /c "`"$home2\Start the recorder.bat`" < nul"
+          Until 98
+          [IO.File]::WriteAllText($new, $text.Replace("VERSION = $now", "VERSION = 99").Replace("def home_address(", "raise SystemExit(3)`ndef home_address("))
+          Start-Sleep 125       # a crash soon after an update would count against that update
+          cmd /c "`"$home2\Start the recorder.bat`" < nul"
+          foreach ($n in 1..40) { if (Test-Path "$home2\hoss_recorder.bad.py") { break }; Start-Sleep 2 }
+          if (-not (Test-Path "$home2\hoss_recorder.bad.py")) { throw "The bad one wasn't noticed" }
+          Until 98
+          Get-Content "$home2\recorder.log" | Select-Object -Last 20
+          cmd /c "`"$home2\Turn off the recorder.bat`" < nul"
+          Start-Sleep 2
+          if (Get-CimInstance Win32_Process | Where-Object { $_.Name -like "py*" -and $_.CommandLine -like "*hoss_recorder.py*" }) { throw "It's still running" }
+          if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run)."HOSS.TV recorder") { throw "It would still start with Windows" }

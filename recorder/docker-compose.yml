@@ -19,5 +19,5 @@ services:
       - |
         apk add --no-cache ffmpeg tzdata &&
         wget -O /recorder.py https://raw.githubusercontent.com/hrrvxx/hosstv/main/recorder/hoss_recorder.py &&
-        exec python3 -u /recorder.py --save "NAS=/nas"
-    # USB: change the end of the last line to  --save "NAS=/nas" --save "USB drive=/usb"
+        exec python3 -u /recorder.py --background --save "NAS=/nas"
+    # USB: change the end of the last line to  --background --save "NAS=/nas" --save "USB drive=/usb"

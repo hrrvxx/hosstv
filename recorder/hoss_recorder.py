@@ -13,10 +13,17 @@ your home network, and it has no password, so never open its port to the interne
 It can record every episode of a show, by watching the TV listings the app uses. And it
 remembers where each video was left off, so any Roku in the house can carry on from there.
 
+Once a day it checks that every channel in the app still loads. The app's Settings tab says
+how often, and shows what it found.
+
+On Windows it sets itself up to run in the background, with no window. It starts when you sign
+in, starts again if anything goes wrong, and keeps itself up to date.
+
 It also shares the videos, music and photos on this machine and its USB drives with the
 app's Network tab, to look at but not to change. Add --no-share to turn that off.
 """
 import argparse
+import concurrent.futures
 import base64
 import ctypes
 import datetime
@@ -33,17 +40,19 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
 from xml.sax.saxutils import escape, unescape
 
-VERSION = 3
+VERSION = 4
 PORT = 8790
 FOLDER = "HOSS.TV Recordings"
 LINEUP = "https://raw.githubusercontent.com/hrrvxx/hosstv/main/lineup.json"
 GUIDE = "https://raw.githubusercontent.com/hrrvxx/hosstv/listings/guide.json"
+NEWEST = "https://raw.githubusercontent.com/hrrvxx/hosstv/main/recorder/hoss_recorder.py"
 AGENT = "Mozilla/5.0 (HOSS.TV recorder)"
 EARLY = 30              # start this many seconds before the listed time
 LATE = 120              # and stop this many after, as shows often run over
@@ -54,6 +63,8 @@ SPARE = 2048 * MB       # don't start with less free space than this
 SERIES_SPARE = 20480 * MB   # shows recorded on their own stop sooner, at this or a tenth of the drive
 LOWEST = 500 * MB       # and stop if it falls below this
 MARKS = 1500            # how many videos to remember the place in
+UPDATED = 75            # how the recorder says it has put a newer one in its place
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 STALLED = 60            # seconds without anything new before starting over
 WAITING, RECORDING, FINISHING, DONE, FAILED = "scheduled", "recording", "finishing", "done", "failed"
 
@@ -438,12 +449,158 @@ class Guide:
         return found, until
 
 
+# ---------- Checking that the channels load ----------
+
+def why_not(url, deep=0):
+    """"" if a channel's stream loads, all the way to some video. Otherwise, what went wrong."""
+    try:
+        if not re.match(r"https?://", url):
+            return "The address isn't right."
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": AGENT}), timeout=20) as reply:
+            data, url = reply.read(2 * MB if deep < 3 else 4000), reply.geturl()
+    except urllib.error.HTTPError as e:
+        return "The station's server said no (%d)." % e.code
+    except Exception:
+        return "The station's server didn't answer."
+    if not data:
+        return "The stream is empty."
+    text = data.decode("utf-8", "replace").lstrip("\ufeff").lstrip()
+    if deep >= 3:
+        return ""
+    if not text.startswith("#EXTM3U"):
+        return "That's a web page, not a stream." if text[:200].lower().lstrip().startswith(("<!doctype", "<html")) else ""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    links = [line for line in lines if not line.startswith("#")]
+    if not links:
+        return "The station isn't sending any video."
+    if "#EXT-X-STREAM-INF" in text:         # a choice of qualities: any one will do
+        return why_not(urllib.parse.urljoin(url, links[0]), deep + 1) if deep < 2 else "The address goes in circles."
+    return why_not(urllib.parse.urljoin(url, links[-1]), 3)
+
+
+class Checker:
+    """Tries every channel now and then, so the app can show which ones aren't loading."""
+    EVERY = {"6h": 6 * 3600, "daily": 86400, "weekly": 7 * 86400, "off": 0}
+    PAUSE = 60          # before trying a second time
+
+    def __init__(self, folder, lineup, look=why_not):
+        self.lineup, self.look, self.lock = lineup, look, threading.Lock()
+        self.memory, self.settings = Path(folder, ".checks.json"), Path(folder, ".settings.json")
+        self.every = read_json(self.settings, {}).get("check", "daily")
+        if self.every not in self.EVERY:
+            self.every = "daily"
+        found = read_json(self.memory, {})
+        self.last, self.count = whole(found.get("last")), whole(found.get("count"))
+        self.down = found["down"] if isinstance(found.get("down"), dict) else {}
+        self.running, self.done, self.again, self.note = False, 0, 0, ""
+
+    def due(self):
+        """When to check next. Daily and weekly ones are at about 4 in the morning."""
+        if not self.EVERY[self.every]:
+            return 0
+        if self.again:
+            return self.again
+        if not self.last or self.every == "6h":
+            return self.last + self.EVERY["6h"] if self.last else 1
+        day = datetime.datetime.fromtimestamp(self.last + (6 * 86400 if self.every == "weekly" else 0))
+        at = day.replace(hour=4, minute=0, second=0, microsecond=0)
+        return int((at if at > day else at + datetime.timedelta(days=1)).timestamp())
+
+    def set(self, every):
+        if every not in self.EVERY:
+            return False, "That isn't one of the choices."
+        self.every = every
+        write_json(self.settings, {"check": every})
+        return True, {"off": "Channels won't be checked.", "6h": "Checking every 6 hours."}.get(every, "Checking %s." % ("every week" if every == "weekly" else "every day"))
+
+    def start(self):
+        with self.lock:
+            if self.running:
+                return True, "Already checking."
+            self.running, self.done = True, 0
+        threading.Thread(target=self.go, daemon=True).start()
+        return True, "Checking every channel. It takes a few minutes."
+
+    def go(self):
+        try:
+            self.check()
+        except Exception as e:
+            log("Couldn't check the channels:", repr(e))
+            self.again, self.note = int(time.time()) + 3600, "The last check couldn't finish."
+        finally:
+            self.running = False
+
+    def channels(self):
+        with urllib.request.urlopen(urllib.request.Request(self.lineup, headers={"User-Agent": AGENT}), timeout=30) as reply:
+            return {c["id"]: c for c in json.loads(reply.read(20 * MB))["channels"] if c.get("live_url")}
+
+    def try_all(self, channels):
+        """{id: what went wrong} for those that don't load."""
+        def one(c):
+            wrong = self.look(c["live_url"])
+            self.done += 1
+            return c["id"], wrong
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            return {ident: wrong for ident, wrong in pool.map(one, channels) if wrong}
+
+    def check(self):
+        channels = self.channels()
+        self.count = len(channels)
+        log("Checking", self.count, "channels")
+        wrong = self.try_all(channels.values())
+        if wrong:
+            time.sleep(self.PAUSE)
+            wrong = self.try_all([channels[i] for i in wrong])
+        now = int(time.time())
+        if len(wrong) * 2 > self.count:         # more likely the internet here than all of them
+            self.again, self.note = now + 3600, "Most channels didn't load, so your internet may have been down. It will try again."
+            log("Most channels didn't load, so trying again in an hour")
+            return
+        self.again, self.note, self.last = 0, "", now
+        self.down = {i: {"name": channels[i]["name"], "why": why, "since": self.down.get(i, {}).get("since", now)} for i, why in wrong.items()}
+        self.save()
+        log("%d of %d channels load. Not loading: %s" % (self.count - len(wrong), self.count, ", ".join(d["name"] for d in self.down.values()) or "none"))
+
+    def try_down(self):
+        """The ones that weren't loading get another look every hour."""
+        channels = self.channels()
+        wrong = self.try_all([channels[i] for i in self.down if i in channels])
+        if len(wrong) < len(self.down):
+            self.down = {i: d for i, d in self.down.items() if i in wrong}
+            self.save()
+
+    def save(self):
+        write_json(self.memory, {"last": self.last, "count": self.count, "down": self.down})
+
+    def run(self):
+        looked = time.time()
+        time.sleep(30)
+        while True:
+            now = time.time()
+            due = self.due()
+            if due and now >= due and not self.running:
+                self.start()
+            elif self.down and due and now > looked + 3600 and not self.running:
+                looked = now
+                try:
+                    self.try_down()
+                except Exception as e:
+                    log("Couldn't look at the channels again:", repr(e))
+            time.sleep(20)
+
+    def report(self):
+        """For the app."""
+        return {"every": self.every, "last": self.last, "next": self.due(), "running": self.running, "done": min(self.done, self.count), "count": self.count,
+                "note": self.note, "down": [{"id": i, "name": d["name"], "why": d["why"], "since": d["since"]} for i, d in list(self.down.items())]}
+
+
 # ---------- Recording ----------
 
 class Recorder:
     def __init__(self, places, ffmpeg, lineup, memory, guide=None, marks=None):
         self.places, self.ffmpeg, self.lineup, self.memory = places, ffmpeg, lineup, Path(memory)
         self.guide, self.marks = guide, marks
+        self.served = 0         # when a video was last being sent to a Roku
         self.lock = threading.RLock()
         self.items = {}
         self.stops = {}         # id: an Event that ends that recording early
@@ -501,16 +658,18 @@ class Recorder:
             return False, "That show can't be recorded."
         with self.lock:
             for s in self.series.values():
-                if s["channel_id"] == channel_id and s["title"].casefold() == title.casefold():
+                if s["channel_id"] == channel_id and s["title"].casefold() == title.casefold() and not s.get("ended"):
                     return True, "Already recording every episode."
-            ident = "%x" % time.time_ns()
+            before = next((s for s in self.series.values() if s["channel_id"] == channel_id and s["title"].casefold() == title.casefold()), None)
+            ident = before["id"] if before else "%x" % time.time_ns()
             rule = self.series[ident] = {
-                "id": ident, "title": title, "channel_id": channel_id, "channel": str(ask.get("channel") or "")[:80], "url": url,
-                "place": str(ask.get("place") or "")[:200], "keep": 0, "seen": [], "skipped": []}
+                "id": ident, "title": before["title"] if before else title, "channel_id": channel_id, "channel": str(ask.get("channel") or "")[:80], "url": url,
+                "place": str(ask.get("place") or "")[:200], "keep": 0,
+                "seen": before["seen"] if before else [], "skipped": []}
             for r in self.items.values():       # any set up one by one belong to it now
                 if self.same_show(r, rule):
                     r["series"] = ident
-                    if r["status"] == DONE and r.get("key"):
+                    if r["status"] == DONE and r.get("key") and r["key"] not in rule["seen"]:
                         rule["seen"].append(r["key"])
             self.save()
             self.save_series()
@@ -523,14 +682,25 @@ class Recorder:
 
     def unfollow(self, ident):
         with self.lock:
-            if not self.series.pop(ident, None):
+            if ident not in self.series:
                 return False, "That show isn't there any more."
+            self.series[ident]["ended"] = True          # what it has stays together
             for r in list(self.items.values()):
                 if r.get("series") == ident and r["status"] == WAITING:
                     del self.items[r["id"]]
+            self.forget_ended()
             self.save()
             self.save_series()
         return True, "No more episodes will be recorded. The ones you have are kept."
+
+    def forget_ended(self):
+        """A show that isn't being followed any more goes once nothing is left of it."""
+        used = {r.get("series") for r in self.items.values()}
+        gone = [s["id"] for s in self.series.values() if s.get("ended") and s["id"] not in used]
+        for ident in gone:
+            del self.series[ident]
+        if gone:
+            self.save_series()
 
     def keep(self, ident, count):
         with self.lock:
@@ -557,6 +727,8 @@ class Recorder:
         with self.lock:
             changed = False
             for rule in self.series.values():
+                if rule.get("ended"):
+                    continue
                 rule["skipped"] = [s for s in rule["skipped"] if s[1] > now - 86400]
                 airings, until = self.guide.airings(rule["channel_id"], rule["title"]) if self.guide else ([], 0)
                 mine = [r for r in self.items.values() if self.same_show(r, rule)]
@@ -590,11 +762,12 @@ class Recorder:
                     del self.items[r["id"]]
                     changed = True
             if changed:
+                self.forget_ended()
                 self.save()
             extra = []
             for rule in self.series.values():
                 done = sorted((r for r in self.items.values() if r.get("series") == rule["id"] and r["status"] == DONE), key=lambda r: -r["start"])
-                extra += done[rule["keep"]:] if rule["keep"] else []
+                extra += done[rule["keep"]:] if rule["keep"] and not rule.get("ended") else []
         for r in extra:
             if self.wanted.get(r["id"], 0) < now:       # nobody is watching it
                 self.delete(r["id"])
@@ -613,6 +786,7 @@ class Recorder:
             for s in self.series.values():
                 mine = [r for r in self.items.values() if r.get("series") == s["id"]]
                 out.append({"id": s["id"], "title": s["title"], "channel": s["channel"], "channel_id": s["channel_id"], "keep": s["keep"],
+                            "ended": bool(s.get("ended")),
                             "next": min((r["start"] for r in mine if r["status"] == WAITING), default=0),
                             "recorded": sum(r["status"] == DONE for r in mine)})
             return out
@@ -651,8 +825,14 @@ class Recorder:
                     pass
                 except OSError as e:
                     return False, "Couldn't delete the file: %s" % (e.strerror or e)
+            if item["file"] and os.path.basename(os.path.dirname(item["file"])) != FOLDER:
+                try:
+                    os.rmdir(os.path.dirname(item["file"]))     # only if that was the show's last one
+                except OSError:
+                    pass
             self.skip(item)
             del self.items[ident]
+            self.forget_ended()
             self.save()
         if self.marks:
             self.marks.forget("dvr:" + ident)
@@ -710,6 +890,7 @@ class Recorder:
                 else:
                     item["note"] = "Waiting. %d others are recording." % AT_ONCE
             self.tidy()
+            self.file_away()
             time.sleep(2)
 
     def tidy(self):
@@ -719,6 +900,54 @@ class Recorder:
                 shutil.rmtree(item["parts"], ignore_errors=True)
                 self.wanted.pop(item["id"], None)
                 self.change(item, parts="")
+
+    @staticmethod
+    def show_folder(folder, rule):
+        return os.path.join(folder, file_name(rule["title"]))
+
+    @staticmethod
+    def episode_name(item, rule):
+        """Such as "Bones - S05E19 - The Rocker in the Rinse Cycle"."""
+        number = re.fullmatch(r"(\d{1,3})\.(\d{1,4})", item.get("key", ""))
+        code = "S%02dE%02d" % (int(number[1]), int(number[2])) if number else ""
+        called = "" if re.fullmatch(r"S\d+ E\d+", item["episode"]) else item["episode"]
+        return file_name(" - ".join(x for x in (rule["title"], code, called) if x))
+
+    @staticmethod
+    def unused(folder, name):
+        target = os.path.join(folder, name + ".mp4")
+        for n in range(2, 100):
+            if not os.path.exists(target):
+                break
+            target = os.path.join(folder, "%s (%d).mp4" % (name, n))
+        return target
+
+    def file_away(self):
+        """Moves episodes recorded earlier into their show's folder, once nobody is watching them."""
+        for item in list(self.items.values()):
+            rule = self.series.get(item.get("series", ""))
+            if not rule or item["status"] != DONE or not item["file"] or self.wanted.get(item["id"], 0) > time.time():
+                continue
+            folder = os.path.dirname(item["file"])
+            if os.path.basename(folder) != FOLDER or not os.path.exists(item["file"]):
+                continue
+            when = datetime.datetime.fromtimestamp(item["start"]).strftime("%Y-%m-%d %H%M")
+            home = self.show_folder(folder, rule)
+            try:
+                os.makedirs(home, exist_ok=True)
+                target = self.unused(home, self.episode_name(item, rule) + " " + when)
+                os.replace(item["file"], target)
+            except OSError:
+                self.wanted[item["id"]] = time.time() + 600     # in use, so try again later
+                continue
+            self.change(item, file=target)
+
+    def idle(self):
+        """Whether nobody would notice a restart just now."""
+        now = time.time()
+        with self.lock:
+            return not self.stops and now > self.served + 600 and not any(
+                r["status"] in (RECORDING, FINISHING) or r["status"] == WAITING and r["start"] < now + 900 for r in self.items.values())
 
     def launch(self, item):
         with self.lock:
@@ -796,7 +1025,7 @@ class Recorder:
             "-hls_playlist_type", "event", "-hls_flags", "append_list+temp_file",
             "-hls_segment_filename", os.path.join(parts, "part%06d.ts"), os.path.join(parts, "index.m3u8")]
         with open(os.path.join(parts, "log.txt"), "ab") as errors:
-            job = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors,
+            job = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors, creationflags=NO_WINDOW,
                                    preexec_fn=end_with_parent if sys.platform == "linux" else None)
         size, moved = folder_size(parts), time.time()
         while job.poll() is None:
@@ -833,16 +1062,16 @@ class Recorder:
         when = datetime.datetime.fromtimestamp(item["start"]).strftime("%Y-%m-%d %H%M")
         name = file_name(" - ".join(x for x in (item["title"], item["channel"]) if x)) + " " + when
         folder = os.path.dirname(parts)
-        target = os.path.join(folder, name + ".mp4")
-        for n in range(2, 100):
-            if not os.path.exists(target):
-                break
-            target = os.path.join(folder, "%s (%d).mp4" % (name, n))
+        rule = self.series.get(item.get("series", ""))
+        if rule:
+            folder, name = self.show_folder(folder, rule), self.episode_name(item, rule) + " " + when
+            os.makedirs(folder, exist_ok=True)
+        target = self.unused(folder, name)
         making = os.path.join(parts, "whole.mp4")
         with open(os.path.join(parts, "log.txt"), "ab") as errors:
             made = subprocess.run([
                 self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", playlist, "-c", "copy",
-                "-movflags", "+faststart", making], stdout=subprocess.DEVNULL, stderr=errors).returncode == 0
+                "-movflags", "+faststart", making], stdout=subprocess.DEVNULL, stderr=errors, creationflags=NO_WINDOW).returncode == 0
         if made and os.path.getsize(making) > folder_size(parts, "part*.ts") * 0.6:
             os.replace(making, target)
             # Someone may be watching the parts, so they go later. See tidy().
@@ -853,7 +1082,6 @@ class Recorder:
             if os.path.exists(making):
                 os.remove(making)
             self.change(item, status=DONE, file="", size=folder_size(parts), seconds=seconds)
-        rule = self.series.get(item.get("series", ""))
         if rule and item.get("key") and seconds > (item["finish"] - item["start"]) * 0.6:
             with self.lock:         # got it, so leave its repeats alone
                 rule["seen"] = [k for k in rule["seen"] if k != item["key"]][-2000:] + [item["key"]]
@@ -883,6 +1111,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "HOSS.TV-recorder"
     recorder = None
     shares = None
+    checker = None
     timeout = 60
 
     def log_message(self, *args):
@@ -921,7 +1150,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/hoss/list":
             places = [{"id": p["id"], "name": p["name"], "free": p["free"] // MB} for p in self.recorder.places.all()]
             return self.answer(200, {"app": "HOSS.TV recorder", "version": VERSION, "places": places, "recordings": self.recorder.listing(),
-                                     "series": self.recorder.followed(), "edition": self.recorder.marks.edition})
+                                     "series": self.recorder.followed(), "edition": self.recorder.marks.edition,
+                                     "checks": self.checker.report()})
         if path == "/hoss/marks":
             return self.answer(200, self.recorder.marks.all())
         if path == "/":
@@ -980,6 +1210,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                   "/hoss/follow": lambda: self.recorder.follow(ask),
                   "/hoss/unfollow": lambda: self.recorder.unfollow(str(ask.get("id"))),
                   "/hoss/keep": lambda: self.recorder.keep(str(ask.get("id")), ask.get("keep")),
+                  "/hoss/checking": lambda: self.checker.set(str(ask.get("every"))),
+                  "/hoss/checknow": lambda: self.checker.start(),
                   "/hoss/marks": lambda: self.recorder.marks.merge(ask),
                   "/hoss/delete": lambda: self.recorder.delete(str(ask.get("id")))}.get(self.path)
         if not action:
@@ -1037,6 +1269,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
                     left -= len(chunk)
+                    self.recorder.served = time.time()
             except OSError:
                 self.close_connection = True        # the player moved on
 
@@ -1050,6 +1283,144 @@ def home_address(toward="192.0.2.1"):
             return "this machine's address"
 
 
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows, "reuse" would let two recorders share the port, and each get half the messages.
+    allow_reuse_address = os.name != "nt"
+
+
+# ---------- Running in the background ----------
+
+def keep_running(arguments):
+    """Runs the recorder as a second process, and starts it again whenever it stops."""
+    me = Path(__file__).resolve()
+    before = me.with_name("hoss_recorder.before.py")
+    record = me.with_name("recorder.log")
+    fresh, pause = False, 5
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    python = Path(sys.executable)
+    if os.name == "nt" and python.name.lower() == "pythonw.exe" and python.with_name("python.exe").exists():
+        python = python.with_name("python.exe")     # the one Windows' firewall already knows
+    while True:
+        began = time.time()
+        output = None
+        if sys.stdout is None or os.name == "nt":
+            if record.exists() and record.stat().st_size > 2 * MB:
+                os.replace(record, str(record) + ".old")
+            output = open(record, "ab")
+        try:
+            code = subprocess.call([str(python), "-u", str(me), "--kept", *arguments], stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                   creationflags=NO_WINDOW, preexec_fn=end_with_parent if sys.platform == "linux" else None)
+        finally:
+            if output:
+                output.close()
+        lasted = time.time() - began
+        if code == UPDATED:
+            fresh, pause = True, 5
+            continue
+        if fresh and lasted < 120 and before.exists():      # the new one doesn't work here
+            shutil.copyfile(me, me.with_name("hoss_recorder.bad.py"))
+            os.replace(before, me)
+            fresh, pause = False, 5
+            continue
+        pause = 5 if lasted > 600 else min(pause * 2, 300)
+        time.sleep(pause)
+
+
+def keep_updated(recorder):
+    """Puts the newest recorder in this one's place, at a moment when it isn't doing anything."""
+    me = Path(__file__).resolve()
+    bad = me.with_name("hoss_recorder.bad.py")
+    time.sleep(whole(os.environ.get("HOSS_UPDATE_WAIT"), 600))
+    while True:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(os.environ.get("HOSS_NEWEST", NEWEST), headers={"User-Agent": AGENT}), timeout=30) as reply:
+                new = reply.read(5 * MB)
+            if new != me.read_bytes() and not (bad.exists() and bad.read_bytes() == new) and b"def keep_running(" in new:
+                compile(new, "hoss_recorder.py", "exec")
+                while not recorder.idle():
+                    time.sleep(20)
+                fresh = me.with_name("hoss_recorder.new.py")
+                fresh.write_bytes(new)
+                shutil.copyfile(me, me.with_name("hoss_recorder.before.py"))
+                with recorder.lock:
+                    os.replace(fresh, me)
+                    log("Starting the newer recorder")
+                    os._exit(UPDATED)
+        except Exception as e:
+            log("Couldn't look for a newer recorder:", e)
+        time.sleep(6 * 3600)
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "HOSS.TV recorder"
+
+
+def stop_others():
+    """Ends any recorder already running on this PC, with everything it started."""
+    mine = {os.getpid(), os.getppid()}
+    found = subprocess.run([
+        "powershell", "-NoProfile", "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^pyw?(thonw?)?[0-9.]*\\.exe$' -and $_.CommandLine -match 'hoss_recorder\\.py' } | ForEach-Object { $_.ProcessId }"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, creationflags=NO_WINDOW).stdout
+    for ident in found.split():
+        if ident.isdigit() and int(ident) not in mine:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", ident], capture_output=True, creationflags=NO_WINDOW)
+
+
+def settle_in(arguments, port):
+    """Sets this PC up to run the recorder in the background from now on, and starts it."""
+    import winreg
+    home = Path.home() / "HOSS.TV Recorder"
+    home.mkdir(exist_ok=True)
+    me, target = Path(__file__).resolve(), home / "hoss_recorder.py"
+    python = Path(sys.executable)
+    quiet = python.with_name("pythonw.exe")
+    quiet = quiet if quiet.exists() else python
+    stop_others()
+    if me != target:
+        shutil.copyfile(me, target)
+    write_json(home / "options.json", arguments)
+    start = '"%s" "%s" --background' % (quiet, target)
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+        winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, start)
+    (home / "Start the recorder.bat").write_text('@echo off\n"%s" "%s"\npause\n' % (python, target), "utf-8")
+    (home / "Turn off the recorder.bat").write_text('@echo off\n"%s" "%s" --turn-off\npause\n' % (python, target), "utf-8")
+    subprocess.Popen(start, cwd=home, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=0x00000008 | 0x00000200)     # on its own, so closing this window doesn't end it
+    for _ in range(40):
+        time.sleep(1)
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:%d/hoss/list" % port, timeout=5) as reply:
+                json.load(reply)
+        except (OSError, ValueError):
+            continue
+        print("\nThe HOSS.TV recorder is running in the background.\n\n"
+              "You can close this window. It starts by itself when you sign in to Windows, and it\n"
+              "keeps itself up to date, so you won't need to do this again.\n\n"
+              "To turn it off, open %s and\ndouble-click \"Turn off the recorder\"." % home)
+        return 0
+    print("\nThe recorder didn't start. Here's what it said:\n")
+    try:
+        print("\n".join((home / "recorder.log").read_text("utf-8", "replace").splitlines()[-15:]))
+    except OSError:
+        print("(nothing)")
+    return 1
+
+
+def turn_off():
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, RUN_NAME)
+    except FileNotFoundError:
+        pass
+    stop_others()
+    print("The recorder is off, and won't start with Windows. Your recordings are still there.\n"
+          "To turn it back on, double-click \"Start the recorder\" in the same folder.")
+
+
 def main():
     options = argparse.ArgumentParser(description="Records live channels for the HOSS.TV app.")
     options.add_argument("--save", action="append", metavar="NAME=FOLDER", help="where to save; give it more than once for a choice")
@@ -1059,7 +1430,33 @@ def main():
     options.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "", help="where ffmpeg is, if it isn't found")
     options.add_argument("--share", action="append", metavar="NAME=FOLDER", default=[], help="another folder for the Network tab")
     options.add_argument("--no-share", action="store_true", help="don't share videos, music and photos")
+    options.add_argument("--background", action="store_true", help="keep running, start again after trouble, and stay up to date")
+    options.add_argument("--window", action="store_true", help="on Windows, run in this window and not in the background")
+    options.add_argument("--turn-off", action="store_true", help="on Windows, stop it and don't start it with Windows")
+    options.add_argument("--kept", action="store_true", help=argparse.SUPPRESS)
     given = options.parse_args()
+    passed = [a for a in sys.argv[1:] if a not in ("--background", "--window")]
+    if given.background:
+        saved = read_json(Path(__file__).resolve().with_name("options.json"), [])
+        return keep_running(passed or saved)
+    if os.name == "nt" and given.turn_off:
+        return turn_off()
+    if os.name == "nt" and not given.window and not given.kept:
+        if not given.ffmpeg:
+            sys.exit("ffmpeg isn't installed. The recorder needs it to save video.")
+        saved = read_json(Path.home() / "HOSS.TV Recorder" / "options.json", [])
+        if passed or not saved:
+            whole_path = lambda s: s.partition("=")[0] + "=" + os.path.abspath(os.path.expanduser(s.partition("=")[2])) if "=" in s else os.path.abspath(os.path.expanduser(s))
+            saved = ["--ffmpeg", os.path.abspath(given.ffmpeg)]
+            for option, value, usual in (("--port", str(given.port), str(PORT)), ("--lineup", given.lineup, LINEUP), ("--guide", given.guide, GUIDE)):
+                saved += [option, value] if value != usual else []
+            for save in given.save or []:
+                saved += ["--save", whole_path(save)]
+            for share in given.share:
+                saved += ["--share", whole_path(share)]
+            if given.no_share:
+                saved.append("--no-share")
+        return sys.exit(settle_in(saved, given.port))
     if not given.ffmpeg:
         sys.exit("ffmpeg isn't installed. The recorder needs it to save video.")
     places = []
@@ -1077,8 +1474,11 @@ def main():
     Handler.recorder = recorder
     more = [(name.strip(), os.path.abspath(os.path.expanduser(path))) for name, _, path in (s.partition("=") for s in given.share)]
     Handler.shares = Shares(recorder.places, more, not given.no_share)
-    server = http.server.ThreadingHTTPServer(("0.0.0.0", given.port), Handler)
-    server.daemon_threads = True
+    checker = Handler.checker = Checker(memory.parent, given.lineup)
+    server = Server(("0.0.0.0", given.port), Handler)
+    if given.kept and not os.environ.get("HOSS_NO_UPDATE"):
+        threading.Thread(target=keep_updated, args=(recorder,), daemon=True).start()
+    threading.Thread(target=checker.run, daemon=True).start()
     threading.Thread(target=recorder.run, daemon=True).start()
     log("HOSS.TV recorder is running at http://%s:%d" % (home_address(), given.port))
     for name, path in places:
