@@ -40,6 +40,9 @@ jobs:
             $env:PATH = "$dir\fake;" + [Environment]::GetEnvironmentVariable("PATH","Machine") + ";" + [Environment]::GetEnvironmentVariable("PATH","User")
           }
           if (-not $up) { throw "It didn't start" }
+          # The window finishes by itself, and the recorder goes on without it.
+          if (-not $p.WaitForExit(60000)) { throw "The setup window is still busy" }
+          Get-Content "$dir\log.txt" | Select-Object -Last 12
           $list.places | Format-Table
           $home2 = "$HOME\HOSS.TV Recorder"; Get-ChildItem $home2 | Format-Table Name, Length
           (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run)."HOSS.TV recorder"
