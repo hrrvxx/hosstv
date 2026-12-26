@@ -1392,8 +1392,8 @@ def settle_in(arguments, port):
     start = '"%s" "%s" --background' % (quiet, target)
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
         winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, start)
-    (home / "Start the recorder.bat").write_text('@echo off\n"%s" "%s"\npause\n' % (python, target), "utf-8")
-    (home / "Turn off the recorder.bat").write_text('@echo off\n"%s" "%s" --turn-off\npause\n' % (python, target), "utf-8")
+    (home / "Start the recorder.bat").write_text('@echo off\nchcp 65001 > nul\n"%s" "%s"\npause\n' % (python, target), "utf-8")
+    (home / "Turn off the recorder.bat").write_text('@echo off\nchcp 65001 > nul\n"%s" "%s" --turn-off\npause\n' % (python, target), "utf-8")
     subprocess.Popen(start, cwd=home, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      creationflags=0x00000008 | 0x00000200)     # on its own, so closing this window doesn't end it
     for _ in range(40):

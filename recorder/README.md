@@ -24,10 +24,16 @@ Set it up once. After that, everything is done from the TV.
 2. Double-click it. It installs Python and ffmpeg if they're missing, then may ask you to run it
    once more.
 3. When Windows asks about the firewall, allow **private networks**.
-4. Leave the window open. It keeps the PC awake, but don't put it to sleep yourself or close a
-   laptop's lid.
+4. When it says the recorder is running in the background, close the window. That's it.
 
-To update the recorder, close its window and double-click the file again. It always gets the newest one.
+From then on it has no window. It starts by itself when you sign in to Windows, starts again if
+anything goes wrong, and puts in newer versions of itself when nothing is recording or playing. It
+keeps the PC awake, but don't put it to sleep yourself or close a laptop's lid. After a restart, it
+waits until someone signs in.
+
+To turn it off, open the **HOSS.TV Recorder** folder in your user folder and double-click **Turn off
+the recorder**. **Start the recorder**, next to it, turns it back on. What it has been doing is in
+`recorder.log` there.
 
 Recordings go in your **Videos** folder. USB drives plugged into the PC show up by themselves.
 
@@ -35,9 +41,9 @@ Recordings go in your **Videos** folder. USB drives plugged into the PC show up 
 
 Install ffmpeg, then run:
 
-    python3 hoss_recorder.py --save "My recordings=/folder/to/use"
+    python3 hoss_recorder.py --background --save "My recordings=/folder/to/use"
 
-Use `--save` more than once to have a choice of places on the TV.
+With `--background` it starts again after trouble and keeps itself up to date. Use `--save` more than once to have a choice of places on the TV.
 
 ## On the TV
 
@@ -52,14 +58,23 @@ named *HOSS.TV Recordings*, so other players can open them too.
 
 ### Every episode
 
-- The show gets one line in the DVR tab. Press OK on it for its episodes, or Right for options: how
-  many to keep, or to stop.
+- Each show gets its own folder, both in the DVR tab and on the drive. In the DVR tab, press OK on it
+  for its episodes, or Right for options: how many to keep, or to stop. After you stop, what's
+  recorded stays in its folder.
+- Files are named like *Bones - S05E19 - The Rocker in the Rinse Cycle 2026-12-26 2000.mp4*.
 - New episodes are picked up from the TV listings, which run about a day and a half ahead. Channels
   without listings can't do this.
 - Repeats are skipped when the listings say which episode it is. When they don't, every showing is
   recorded.
 - Some channels run one show all day, which fills a drive quickly. Choose to keep only the newest few
   for those. It stops by itself when the drive has less than 20 GB (or a tenth, if that's smaller) free.
+
+## Checking that channels load
+
+Once a day, at about 4 in the morning, the recorder tries every live channel. One that doesn't load
+is tried again a minute later before it counts, and then every hour until it's back. The guide says
+**Not loading** on those. In the app's **Settings** tab you can choose every 6 hours, every week or
+never, leave those channels out of the guide, or check right away.
 
 ## Carry on in another room
 
@@ -76,6 +91,8 @@ home network can see them.
 
 - To share another folder, add `--share "Name=C:\path\to\folder"` when starting it.
 - To share nothing, add `--no-share`.
+- On Windows, add these after `start-windows.bat` in a command window, along with any `--save` you
+  use. It remembers them.
 - Videos need to be H.264 (or HEVC on newer Rokus), in MP4, MOV or MKV. AVI and WMV won't play.
 
 ## Good to know
