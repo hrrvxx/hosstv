@@ -44,10 +44,28 @@ Use `--save` more than once to have a choice of places on the TV.
 1. Open HOSS.TV and go to the **DVR** tab. It finds the recorder by itself in a few seconds. If it
    doesn't, press OK there to look again.
 2. The top line, **Save to**, picks where new recordings go.
-3. In the guide, or while watching, hold **OK** on a live channel and choose **Record**.
+3. In the guide, or while watching, hold **OK** on a show. **Record this episode** records one.
+   **Record every episode** records that show on that channel from now on.
 
 A show can be watched while it's still recording. Finished ones are ordinary MP4 files, in a folder
 named *HOSS.TV Recordings*, so other players can open them too.
+
+### Every episode
+
+- The show gets one line in the DVR tab. Press OK on it for its episodes, or Right for options: how
+  many to keep, or to stop.
+- New episodes are picked up from the TV listings, which run about a day and a half ahead. Channels
+  without listings can't do this.
+- Repeats are skipped when the listings say which episode it is. When they don't, every showing is
+  recorded.
+- Some channels run one show all day, which fills a drive quickly. Choose to keep only the newest few
+  for those. It stops by itself when the drive has less than 20 GB (or a tenth, if that's smaller) free.
+
+## Carry on in another room
+
+The recorder remembers where each recording, podcast, movie and shared file was left off, so any Roku
+on your network with HOSS.TV can carry on from there. There's nothing to set up. The place is saved
+every 15 seconds while something plays.
 
 ## Your own videos, music and photos
 

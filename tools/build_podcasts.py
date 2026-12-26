@@ -5,7 +5,9 @@ Video only: a show whose feed has just sound in it is left out.
 
     python3 tools/build_podcasts.py tools/podcasts.json podcasts.json [last-podcasts.json]
 
-Each show is read from the feed its maker publishes. If a feed can't be read this time,
+Each show is read from the feed its maker publishes. For a show with "youtube" in place of
+"feed" that's the feed of its podcast on YouTube, whose episodes the app opens in the YouTube
+app: they have "youtube", the video's id, instead of "url". If a feed can't be read this time,
 the show's episodes from the last file are kept.
 """
 import hashlib
@@ -19,6 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
 
 EPISODES = 40
+YOUTUBE = "https://www.youtube.com/feeds/videos.xml?playlist_id="
+ATOM = {"a": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015", "m": "http://search.yahoo.com/mrss/"}
 PROMOS = ["cdn.twit.tv/drops/"]     # short ads for the maker's own membership
 ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 PODCAST = "{https://podcastindex.org/namespace/1.0}"
@@ -106,6 +110,23 @@ def read_feed(show, body):
     return art, episodes[:show.get("episodes", EPISODES)]
 
 
+def read_youtube(show, body, before):
+    """Its feed holds the newest 15 or so, so add the older ones seen last time."""
+    episodes = []
+    for entry in ET.fromstring(body).iterfind("a:entry", ATOM):
+        video = entry.findtext("yt:videoId", "", ATOM)
+        name = plain(entry.findtext("a:title", "", ATOM), 120)
+        if re.fullmatch(r"[\w-]{11}", video) and name:
+            episodes.append({"id": "yt" + video, "title": name, "day": entry.findtext("a:published", "", ATOM)[:10], "seconds": 0,
+                             "youtube": video, "about": plain(entry.findtext("m:group/m:description", "", ATOM), 260),
+                             "art": f"https://i.ytimg.com/vi/{video}/mqdefault.jpg"})
+    have = {e["id"] for e in episodes}
+    if episodes:
+        episodes += [e for e in before if e["id"] not in have]
+    episodes.sort(key=lambda e: e["day"], reverse=True)
+    return "", episodes[:show.get("episodes", EPISODES)]
+
+
 def plays(address):
     """Whether a video is really there. Asks for only its first bytes."""
     try:
@@ -118,14 +139,15 @@ def plays(address):
         return False
 
 
-def load(show):
+def load(show, before=()):
     try:
-        ask = urllib.request.Request(show["feed"], headers={"User-Agent": "HOSS.TV podcast list"})
+        ask = urllib.request.Request(show.get("feed") or YOUTUBE + show["youtube"], headers={"User-Agent": "HOSS.TV podcast list"})
         with urllib.request.urlopen(ask, timeout=60) as reply:
-            art, episodes = read_feed(show, reply.read(60_000_000))
+            body = reply.read(60_000_000)
+        art, episodes = read_feed(show, body) if "feed" in show else read_youtube(show, body, before)
         if not episodes:
             raise ValueError("no video episodes in it")
-        if not any(plays(e["url"]) for e in episodes[:3]):
+        if "feed" in show and not any(plays(e["url"]) for e in episodes[:3]):
             raise ValueError("its newest videos don't open")
         return art, episodes
     except Exception as why:        # one bad feed mustn't lose the others
@@ -142,7 +164,7 @@ def main():
         except (OSError, ValueError, KeyError):
             pass
     with ThreadPoolExecutor(6) as pool:
-        results = list(pool.map(load, shows))
+        results = list(pool.map(lambda s: load(s, last.get(s["id"], {}).get("episodes", ())), shows))
     out = []
     for show, got in zip(shows, results):
         if got:

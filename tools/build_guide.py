@@ -10,7 +10,8 @@ guide.json:
   made     when it was built, in seconds since 1970
   names    what to call a channel's time when there is no listing
   shows    for each channel, one line per show, tabs between:
-           start (minutes after made's hour), length in minutes, title, episode
+           start (minutes after made's hour), length in minutes, title, episode,
+           and the season and episode number, by which the recorder knows a repeat
 """
 import concurrent.futures
 import gzip
@@ -61,6 +62,21 @@ def seconds(text):
     return int(datetime.strptime(text, "%Y%m%d%H%M%S %z").timestamp())
 
 
+def number(show):
+    """A programme's season and episode as "3.9", or "" if it isn't given."""
+    for e in show.findall("episode-num"):
+        text = (e.text or "").strip()
+        if e.get("system") == "onscreen":
+            found = re.fullmatch(r"S(\d+) ?E(\d+)", text)
+            if found and int(found[2]) > 0:
+                return f"{int(found[1])}.{int(found[2])}"
+        elif e.get("system") == "xmltv_ns":
+            found = re.match(r"(\d+)\s*(?:/\d+)?\.\s*(\d+)", text)
+            if found:
+                return f"{int(found[1]) + 1}.{int(found[2]) + 1}"
+    return ""
+
+
 def download(name, folder):
     path = os.path.join(folder, name + ".xml.gz")
     if os.path.exists(path):
@@ -80,7 +96,7 @@ def download(name, folder):
 
 
 def read(path, wanted):
-    """Shows for the wanted channels, by id or by name: {wanted: [[start, end, title, episode]]}"""
+    """Shows for the wanted channels, by id or by name: {wanted: [[start, end, title, episode, number]]}"""
     found = {}
     keys = {}
     with gzip.open(path) as f:
@@ -98,7 +114,7 @@ def read(path, wanted):
                 if key:
                     title = x.findtext("title") or ""
                     found.setdefault(key, []).append(
-                        [seconds(x.get("start")), seconds(x.get("stop")), title, x.findtext("sub-title") or ""])
+                        [seconds(x.get("start")), seconds(x.get("stop")), title, x.findtext("sub-title") or "", number(x)])
             root.clear()
     return found
 
@@ -147,12 +163,12 @@ def city_shows(folder):
         name = re.sub(r"\\([,;\\])", r"\1", title[1])
         name = re.sub(r"\s*[-/]?\s*(LIVE)?\s*[-/]?\s*ATXN ?[123].*$", "", name).strip(" -/")
         for n in channels:
-            found.setdefault("atxn" + n, []).append([start, end, name, ""])
+            found.setdefault("atxn" + n, []).append([start, end, name, "", ""])
     return found
 
 
 def tidy(show):
-    start, end, title, episode = show
+    start, end, title, episode, num = show
     title = re.sub(r"\s+", " ", title).strip()
     title = re.sub(r"\s*\(\?\)$", "", title)
     title = re.sub(r"^(Live|Replay)\s*:\s*", "", title, flags=re.I)
@@ -161,9 +177,12 @@ def tidy(show):
     if title.startswith("Top Weather News"):
         title = "Top Weather News"
     episode = re.sub(r"\s+", " ", episode).strip()
-    if episode.lower() == title.lower() or re.fullmatch(r"(Season \d+,? ?)?(Episode|Part) \d+", episode):
+    if episode.lower() == title.lower() or re.fullmatch(r"(Season \d+,? ?)?(Episode|Part) \d+|Ep\.?", episode):
         episode = ""
-    return [start, end, title[:80], episode[:80]]
+    season = num.partition(".")[0]
+    if num and not episode and len(season) < 4:     # news has the year for a season
+        episode = "S" + num.replace(".", " E")
+    return [start, end, title[:80], episode[:80], num]
 
 
 def usable(title):
@@ -174,7 +193,7 @@ def clean(shows):
     """In order, no overlaps, with repeats of the same thing joined together."""
     out = []
     for show in sorted(tidy(s) for s in shows):
-        start, end, title, episode = show
+        start, end, title, episode, num = show
         if end <= start or not usable(title):
             continue
         if out and start < out[-1][1]:
@@ -183,18 +202,18 @@ def clean(shows):
                 continue
         if out and start == out[-1][1]:
             last = out[-1]
-            same = last[2] == title and last[3] == episode and end - last[0] <= 3 * 3600
+            same = last[2] == title and last[3:] == [episode, num] and end - last[0] <= 3 * 3600
             if same or (end - start < SHORT):
                 last[1] = end
                 continue
-        out.append([start, end, title, episode])
+        out.append([start, end, title, episode, num])
     return out
 
 
 def fill(shows, more):
     """Adds shows from a second source wherever the first has none."""
     out = list(shows)
-    for start, end, title, episode in more:
+    for start, end, title, episode, num in more:
         for taken in shows:
             if taken[0] < end and taken[1] > start:
                 if taken[0] <= start:
@@ -202,7 +221,7 @@ def fill(shows, more):
                 else:
                     end = min(end, taken[0])
         if end - start >= SHORT:
-            out.append([start, end, title, episode])
+            out.append([start, end, title, episode, num])
     return clean(out)
 
 
@@ -216,7 +235,7 @@ def shared(lists, need):
     for t in range(min(times) // step * step, max(times), step):
         on = Counter(s[2] for shows in lists for s in shows if s[0] <= t < s[1] and not NEWSCAST.search(s[2]))
         if on and on.most_common(1)[0][1] >= need:
-            out.append([t, t + step, on.most_common(1)[0][0], ""])
+            out.append([t, t + step, on.most_common(1)[0][0], "", ""])
     return clean(out)
 
 
@@ -249,7 +268,7 @@ def main():
             found = data[source].get(key, [])
             if note:
                 name = note[0].replace("episodes of ", "")
-                found = [[s[0], s[1], name, s[2]] for s in found]
+                found = [[s[0], s[1], name, s[2], s[4]] for s in found]
             shows = fill(shows, clean(found)) if shows else clean(found)
             if not found:
                 print(f"{id}: nothing in {source} for {key}", file=sys.stderr)
@@ -275,12 +294,12 @@ def main():
     shows = {}
     for id in live:
         lines = []
-        for start, end, title, episode in guide.get(id, []):
+        for start, end, title, episode, num in guide.get(id, []):
             start = max(start, made)
             end = min(end, made + HOURS * 3600)
             minutes = (end - start) // 60
             if minutes > 0:
-                lines.append("\t".join([str((start - made) // 60), str(minutes), title, episode]).rstrip("\t"))
+                lines.append("\t".join([str((start - made) // 60), str(minutes), title, episode, num]).rstrip("\t"))
         if lines:
             shows[id] = "\n".join(lines)
     names = {}

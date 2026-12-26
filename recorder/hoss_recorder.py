@@ -10,6 +10,9 @@ NAS or a PC. The app finds it on your home network and tells it what to record.
 Needs Python 3.8 or later and ffmpeg, and nothing else. It answers only devices on
 your home network, and it has no password, so never open its port to the internet.
 
+It can record every episode of a show, by watching the TV listings the app uses. And it
+remembers where each video was left off, so any Roku in the house can carry on from there.
+
 It also shares the videos, music and photos on this machine and its USB drives with the
 app's Network tab, to look at but not to change. Add --no-share to turn that off.
 """
@@ -36,10 +39,11 @@ import uuid
 from pathlib import Path
 from xml.sax.saxutils import escape, unescape
 
-VERSION = 2
+VERSION = 3
 PORT = 8790
 FOLDER = "HOSS.TV Recordings"
 LINEUP = "https://raw.githubusercontent.com/hrrvxx/hosstv/main/lineup.json"
+GUIDE = "https://raw.githubusercontent.com/hrrvxx/hosstv/listings/guide.json"
 AGENT = "Mozilla/5.0 (HOSS.TV recorder)"
 EARLY = 30              # start this many seconds before the listed time
 LATE = 120              # and stop this many after, as shows often run over
@@ -47,7 +51,9 @@ LONGEST = 12 * 3600
 AT_ONCE = 4             # recordings running together
 MB = 1024 * 1024
 SPARE = 2048 * MB       # don't start with less free space than this
+SERIES_SPARE = 20480 * MB   # shows recorded on their own stop sooner, at this or a tenth of the drive
 LOWEST = 500 * MB       # and stop if it falls below this
+MARKS = 1500            # how many videos to remember the place in
 STALLED = 60            # seconds without anything new before starting over
 WAITING, RECORDING, FINISHING, DONE, FAILED = "scheduled", "recording", "finishing", "done", "failed"
 
@@ -67,6 +73,31 @@ def file_name(text):
     """A name every kind of drive accepts."""
     text = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(text))
     return re.sub(r"\s+", " ", text).strip(" .")[:90] or "Recording"
+
+
+def read_json(path, fallback):
+    """What was saved there. If it's damaged, keeps it to one side and starts again."""
+    try:
+        found = json.loads(Path(path).read_text("utf-8"))
+        if isinstance(found, type(fallback)):
+            return found
+        raise ValueError("not what was expected")
+    except FileNotFoundError:
+        pass
+    except (ValueError, OSError) as e:
+        log("Couldn't read", path, "so starting a new one:", e)
+        try:
+            os.replace(path, str(path) + ".bad")
+        except OSError:
+            pass
+    return fallback
+
+
+def write_json(path, what):
+    fresh = Path(str(path) + ".new")
+    fresh.parent.mkdir(parents=True, exist_ok=True)
+    fresh.write_text(json.dumps(what, indent=1), "utf-8")
+    os.replace(fresh, path)
 
 
 # ---------- Where recordings go ----------
@@ -325,32 +356,109 @@ def answer_searches(port):
             time.sleep(0.2)
 
 
+# ---------- Where each video was left off ----------
+
+class Marks:
+    """{video: [seconds in, when that was]}. The newest from any Roku wins; 0 means finished."""
+
+    def __init__(self, memory):
+        self.memory, self.lock = Path(memory), threading.Lock()
+        saved = read_json(memory, {})
+        self.marks = {k: v for k, v in saved.items() if isinstance(v, list) and len(v) == 2 and all(isinstance(n, int) for n in v)}
+        self.edition = "%x" % time.time_ns()    # changes whenever they do
+
+    def merge(self, ask):
+        """Takes in one Roku's places. Its clock may differ from this one, so it sends its time too."""
+        items, now = ask.get("items"), int(time.time())
+        if not isinstance(items, dict):
+            return False, "That request made no sense."
+        ahead = now - whole(ask.get("now"), now)
+        with self.lock:
+            changed, before = False, self.edition
+            for ident, mark in items.items():
+                if not isinstance(mark, list) or len(mark) != 2 or not 0 < len(ident) <= 400:
+                    continue
+                at, when = min(max(whole(mark[0]), 0), 10 ** 6), whole(mark[1])
+                when = max(min(when + ahead, now), 1) if when > 1 else 1
+                ident = ident.lower()
+                if ident not in self.marks or when > self.marks[ident][1]:
+                    changed = changed or self.marks.get(ident, [0])[0] != at
+                    self.marks[ident] = [at, when]
+            if len(self.marks) > MARKS:
+                self.marks = dict(sorted(self.marks.items(), key=lambda m: m[1][1])[-MARKS:])
+            if changed:
+                self.edition = "%x" % time.time_ns()
+                write_json(self.memory, self.marks)
+            return True, "Saved.", {"before": before, "edition": self.edition}
+
+    def forget(self, ident):
+        with self.lock:
+            if self.marks.pop(ident, None):
+                write_json(self.memory, self.marks)
+
+    def all(self):
+        with self.lock:
+            return {"app": "HOSS.TV recorder", "now": int(time.time()), "edition": self.edition, "items": dict(self.marks)}
+
+
+# ---------- What's on ----------
+
+class Guide:
+    """The TV listings the app shows, for recording every episode of a show."""
+
+    def __init__(self, address):
+        self.address, self.shows, self.made = address, {}, 0
+
+    def refresh(self):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.address, headers={"User-Agent": AGENT}), timeout=30) as reply:
+                found = json.loads(reply.read(20 * MB))
+            made, shows = whole(found["made"]), found["shows"]
+            if made > 0 and isinstance(shows, dict):
+                self.made, self.shows = made, shows
+                return True
+        except Exception as e:
+            log("Couldn't get the TV listings:", e)
+        return False
+
+    def airings(self, channel_id, title):
+        """[(start, finish, episode, key)] and the time the listings run to. The key tells a
+        repeat from a new episode; it's "" when the listings don't say which episode it is."""
+        found, until = [], 0
+        for line in str(self.shows.get(channel_id, "")).split("\n"):
+            part = line.split("\t")
+            if len(part) < 3:
+                continue
+            start = self.made + whole(part[0]) * 60
+            finish = until = start + whole(part[1]) * 60
+            if finish > start and part[2].casefold() == title.casefold():
+                episode = part[3] if len(part) > 3 else ""
+                key = part[4] if len(part) > 4 else episode
+                found.append((start, finish, episode, key.casefold()))
+        return found, until
+
+
 # ---------- Recording ----------
 
 class Recorder:
-    def __init__(self, places, ffmpeg, lineup, memory):
+    def __init__(self, places, ffmpeg, lineup, memory, guide=None, marks=None):
         self.places, self.ffmpeg, self.lineup, self.memory = places, ffmpeg, lineup, Path(memory)
+        self.guide, self.marks = guide, marks
         self.lock = threading.RLock()
         self.items = {}
         self.stops = {}         # id: an Event that ends that recording early
         self.wanted = {}        # id: how long to keep the parts of a finished one
-        try:
-            self.items = {r["id"]: r for r in json.loads(self.memory.read_text("utf-8"))}
-        except FileNotFoundError:
-            pass
-        except (ValueError, KeyError, TypeError, OSError) as e:
-            log("Couldn't read the saved list, so starting a new one:", e)
-            try:
-                os.replace(self.memory, str(self.memory) + ".bad")
-            except OSError:
-                pass
+        self.items = {r["id"]: r for r in read_json(self.memory, []) if isinstance(r, dict) and "id" in r}
+        # Shows to record every episode of: {id: {title, channel_id, seen, skipped, keep, ...}}
+        self.series = {s["id"]: s for s in read_json(self.memory.with_name(".series.json"), []) if isinstance(s, dict) and "id" in s}
 
     def save(self):
         with self.lock:
-            fresh = Path(str(self.memory) + ".new")
-            fresh.parent.mkdir(parents=True, exist_ok=True)
-            fresh.write_text(json.dumps(list(self.items.values()), indent=1), "utf-8")
-            os.replace(fresh, self.memory)
+            write_json(self.memory, list(self.items.values()))
+
+    def save_series(self):
+        with self.lock:
+            write_json(self.memory.with_name(".series.json"), list(self.series.values()))
 
     def change(self, item, **news):
         with self.lock:
@@ -386,12 +494,136 @@ class Recorder:
         log("Set to record:", title)
         return True, "Recording now." if start <= now + EARLY else "Set to record."
 
+    def follow(self, ask):
+        """Records every episode of a show on one channel, from now on."""
+        title, channel_id, url = (str(ask.get(k) or "")[:n] for k, n in (("title", 200), ("channel_id", 80), ("url", 4000)))
+        if not title or not channel_id or not re.match(r"https?://[^\s]+$", url):
+            return False, "That show can't be recorded."
+        with self.lock:
+            for s in self.series.values():
+                if s["channel_id"] == channel_id and s["title"].casefold() == title.casefold():
+                    return True, "Already recording every episode."
+            ident = "%x" % time.time_ns()
+            rule = self.series[ident] = {
+                "id": ident, "title": title, "channel_id": channel_id, "channel": str(ask.get("channel") or "")[:80], "url": url,
+                "place": str(ask.get("place") or "")[:200], "keep": 0, "seen": [], "skipped": []}
+            for r in self.items.values():       # any set up one by one belong to it now
+                if self.same_show(r, rule):
+                    r["series"] = ident
+                    if r["status"] == DONE and r.get("key"):
+                        rule["seen"].append(r["key"])
+            self.save()
+            self.save_series()
+        log("Set to record every episode of", title, "on", rule["channel"])
+        if not self.guide.made:
+            self.guide.refresh()
+        self.plan()
+        count = sum(r.get("series") == ident and r["status"] in (WAITING, RECORDING) for r in list(self.items.values()))
+        return True, "Recording every episode. %s so far." % (count or "None listed") if count != 1 else "Recording every episode. 1 so far."
+
+    def unfollow(self, ident):
+        with self.lock:
+            if not self.series.pop(ident, None):
+                return False, "That show isn't there any more."
+            for r in list(self.items.values()):
+                if r.get("series") == ident and r["status"] == WAITING:
+                    del self.items[r["id"]]
+            self.save()
+            self.save_series()
+        return True, "No more episodes will be recorded. The ones you have are kept."
+
+    def keep(self, ident, count):
+        with self.lock:
+            if ident not in self.series:
+                return False, "That show isn't there any more."
+            self.series[ident]["keep"] = max(whole(count), 0)
+            self.save_series()
+        self.plan()
+        return True, "Keeping the newest %d." % whole(count) if whole(count) > 0 else "Keeping every episode."
+
+    @staticmethod
+    def same_show(item, rule):
+        return item["channel_id"] == rule["channel_id"] and item["title"].casefold() == rule["title"].casefold()
+
+    @staticmethod
+    def overlaps(start, finish, other_start, other_finish):
+        """Whether two times are the same showing, though the listings may have moved it a little."""
+        shared = min(finish, other_finish) - max(start, other_start)
+        return shared * 2 > min(finish - start, other_finish - other_start)
+
+    def plan(self):
+        """Sets the coming episodes of every followed show to record, and drops any that moved."""
+        now = int(time.time())
+        with self.lock:
+            changed = False
+            for rule in self.series.values():
+                rule["skipped"] = [s for s in rule["skipped"] if s[1] > now - 86400]
+                airings, until = self.guide.airings(rule["channel_id"], rule["title"]) if self.guide else ([], 0)
+                mine = [r for r in self.items.values() if self.same_show(r, rule)]
+                wanted, coming = [], {r["key"] for r in mine if r.get("key") and r["status"] in (RECORDING, FINISHING)}
+                for start, finish, episode, key in airings:
+                    if finish <= now or (start <= now and finish < now + 300):
+                        continue
+                    if any(self.overlaps(start, finish, *s) for s in rule["skipped"]) or key and (key in rule["seen"] or key in coming):
+                        continue
+                    if key:
+                        coming.add(key)
+                    wanted.append((start, finish, episode, key))
+                for r in mine:      # the listings now have it at another time, or not at all
+                    if r.get("series") == rule["id"] and r["status"] == WAITING and now + EARLY < r["start"] < until \
+                            and (r["start"], r["finish"]) not in [w[:2] for w in wanted]:
+                        del self.items[r["id"]]
+                        changed = True
+                mine = [r for r in mine if r["id"] in self.items]
+                for n, (start, finish, episode, key) in enumerate(wanted):
+                    if any(self.overlaps(start, finish, r["start"], max(r["finish"], r["start"] + 1)) for r in mine):
+                        continue
+                    ident = "%x%03x" % (time.time_ns() // 4096, n)
+                    self.items[ident] = {
+                        "id": ident, "url": rule["url"], "title": rule["title"], "episode": episode[:200], "channel": rule["channel"],
+                        "channel_id": rule["channel_id"], "start": start, "finish": finish, "place": rule["place"], "status": WAITING,
+                        "note": "", "file": "", "size": 0, "seconds": 0, "series": rule["id"], "key": key}
+                    changed = True
+            # Episodes that were missed don't need to be listed for ever.
+            for r in list(self.items.values()):
+                if r["status"] == FAILED and r.get("series") and r["finish"] < now - 2 * 86400:
+                    del self.items[r["id"]]
+                    changed = True
+            if changed:
+                self.save()
+            extra = []
+            for rule in self.series.values():
+                done = sorted((r for r in self.items.values() if r.get("series") == rule["id"] and r["status"] == DONE), key=lambda r: -r["start"])
+                extra += done[rule["keep"]:] if rule["keep"] else []
+        for r in extra:
+            if self.wanted.get(r["id"], 0) < now:       # nobody is watching it
+                self.delete(r["id"])
+
+    def skip(self, item):
+        """Don't take up this showing of a followed show again."""
+        rule = self.series.get(item.get("series", ""))
+        if rule and item["finish"] > time.time():
+            rule["skipped"].append([item["start"], item["finish"]])
+            self.save_series()
+
+    def followed(self):
+        """The followed shows, for the app."""
+        with self.lock:
+            out = []
+            for s in self.series.values():
+                mine = [r for r in self.items.values() if r.get("series") == s["id"]]
+                out.append({"id": s["id"], "title": s["title"], "channel": s["channel"], "channel_id": s["channel_id"], "keep": s["keep"],
+                            "next": min((r["start"] for r in mine if r["status"] == WAITING), default=0),
+                            "recorded": sum(r["status"] == DONE for r in mine)})
+            return out
+
     def stop(self, ident):
         """Drops one that hasn't begun. One under way ends now, and is kept."""
         with self.lock:
             item = self.items.get(ident)
             if not item:
                 return False, "That recording isn't there any more."
+            self.skip(item)
             if item["status"] == WAITING:
                 del self.items[ident]
                 self.save()
@@ -419,8 +651,11 @@ class Recorder:
                     pass
                 except OSError as e:
                     return False, "Couldn't delete the file: %s" % (e.strerror or e)
+            self.skip(item)
             del self.items[ident]
             self.save()
+        if self.marks:
+            self.marks.forget("dvr:" + ident)
         log("Deleted:", item["title"])
         return True, "Deleted."
 
@@ -431,6 +666,7 @@ class Recorder:
         for r in rows:
             row = {k: r[k] for k in ("id", "title", "episode", "channel", "channel_id", "start", "finish", "status", "note", "size", "seconds")}
             row["play"], row["format"] = "", ""
+            row["series"] = r.get("series", "") if r.get("series", "") in self.series else ""
             if r["status"] == DONE and r["file"] and os.path.exists(r["file"]):
                 row["play"], row["format"] = "/hoss/file/%s.mp4" % r["id"], "mp4"
             elif r["status"] == DONE and not r["file"] and os.path.exists(os.path.join(r.get("parts", ""), "index.m3u8")):
@@ -452,11 +688,21 @@ class Recorder:
                     self.launch(item)
                 else:
                     threading.Thread(target=self.finish, args=(item,), daemon=True).start()
+        looked = planned = 0
         while True:
             now = time.time()
+            if (self.series or not self.guide.made) and now > looked + 1200:
+                looked, planned = now, 0
+                threading.Thread(target=self.guide.refresh, daemon=True).start()
+            if self.series and now > planned + 60:
+                planned = now
+                try:
+                    self.plan()
+                except Exception as e:      # recording what's already set matters more
+                    log("Trouble planning ahead:", repr(e))
             with self.lock:
                 due = [r for r in self.items.values() if r["status"] == WAITING and r["start"] - EARLY <= now]
-            for item in sorted(due, key=lambda r: r["start"]):
+            for item in sorted(due, key=lambda r: (bool(r.get("series")), r["start"])):
                 if item["finish"] <= now:
                     self.change(item, status=FAILED, note="The recorder wasn't running at the time.")
                 elif len(self.stops) < AT_ONCE:
@@ -511,7 +757,10 @@ class Recorder:
             if not place:
                 item["note"] = "There's nowhere to save to. Is the drive plugged in?"
                 return
-            if place["free"] < SPARE:
+            spare = SPARE
+            if item.get("series"):
+                spare = max(SPARE, min(SERIES_SPARE, shutil.disk_usage(place["path"]).total // 10))
+            if place["free"] < spare:
                 item["note"] = "%s is nearly full." % place["name"]
                 return
             if item["place"] and place["id"] != item["place"]:
@@ -604,6 +853,11 @@ class Recorder:
             if os.path.exists(making):
                 os.remove(making)
             self.change(item, status=DONE, file="", size=folder_size(parts), seconds=seconds)
+        rule = self.series.get(item.get("series", ""))
+        if rule and item.get("key") and seconds > (item["finish"] - item["start"]) * 0.6:
+            with self.lock:         # got it, so leave its repeats alone
+                rule["seen"] = [k for k in rule["seen"] if k != item["key"]][-2000:] + [item["key"]]
+                self.save_series()
         log("Finished", item["title"])
 
 
@@ -666,7 +920,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path == "/hoss/list":
             places = [{"id": p["id"], "name": p["name"], "free": p["free"] // MB} for p in self.recorder.places.all()]
-            return self.answer(200, {"app": "HOSS.TV recorder", "version": VERSION, "places": places, "recordings": self.recorder.listing()})
+            return self.answer(200, {"app": "HOSS.TV recorder", "version": VERSION, "places": places, "recordings": self.recorder.listing(),
+                                     "series": self.recorder.followed(), "edition": self.recorder.marks.edition})
+        if path == "/hoss/marks":
+            return self.answer(200, self.recorder.marks.all())
         if path == "/":
             return self.answer(200, b"HOSS.TV recorder is running. Open the DVR tab in the app.\n", "text/plain")
         if path == "/dlna/server.xml" and self.shares.on:
@@ -679,6 +936,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         found = re.fullmatch(r"/hoss/file/([0-9a-f]+)\.mp4", path)
         if found:
             item = self.recorder.items.get(found[1])
+            if item and self.command == "GET":
+                self.recorder.wanted[found[1]] = time.time() + 3600     # don't clear it away meanwhile
             return self.send_file(item and item["file"], "video/mp4")
         found = re.fullmatch(r"/hoss/parts/([0-9a-f]+)/(index\.m3u8|part\d{6,}\.ts)", path)
         if found:
@@ -708,7 +967,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(403, {"ok": False, "message": "Not allowed."})
         size = whole(self.headers.get("Content-Length"))
         try:
-            if not 0 < size <= 20000:
+            if not 0 < size <= (200000 if self.path == "/hoss/marks" else 20000):
                 raise ValueError
             ask = json.loads(self.rfile.read(size))
             if not isinstance(ask, dict):
@@ -718,11 +977,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(400, {"ok": False, "message": "That request made no sense."})
         action = {"/hoss/record": lambda: self.recorder.add(ask),
                   "/hoss/stop": lambda: self.recorder.stop(str(ask.get("id"))),
+                  "/hoss/follow": lambda: self.recorder.follow(ask),
+                  "/hoss/unfollow": lambda: self.recorder.unfollow(str(ask.get("id"))),
+                  "/hoss/keep": lambda: self.recorder.keep(str(ask.get("id")), ask.get("keep")),
+                  "/hoss/marks": lambda: self.recorder.marks.merge(ask),
                   "/hoss/delete": lambda: self.recorder.delete(str(ask.get("id")))}.get(self.path)
         if not action:
             return self.answer(404, {"ok": False, "message": "Not found."})
-        ok, message = action()
-        self.answer(200, {"ok": ok, "message": message})
+        ok, message, *more = action()
+        self.answer(200, {"ok": ok, "message": message, **(more[0] if more else {})})
 
     def show_folder(self):
         size = whole(self.headers.get("Content-Length"))
@@ -792,6 +1055,7 @@ def main():
     options.add_argument("--save", action="append", metavar="NAME=FOLDER", help="where to save; give it more than once for a choice")
     options.add_argument("--port", type=int, default=PORT)
     options.add_argument("--lineup", default=LINEUP, help="the channel list the app uses")
+    options.add_argument("--guide", default=GUIDE, help="the TV listings the app uses")
     options.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "", help="where ffmpeg is, if it isn't found")
     options.add_argument("--share", action="append", metavar="NAME=FOLDER", default=[], help="another folder for the Network tab")
     options.add_argument("--no-share", action="store_true", help="don't share videos, music and photos")
@@ -808,7 +1072,7 @@ def main():
             os.makedirs(path, exist_ok=True)
         places.append((name.strip(), path))
     memory = Path(places[0][1]) / FOLDER / ".recordings.json"
-    recorder = Recorder(Places(places), given.ffmpeg, given.lineup, memory)
+    recorder = Recorder(Places(places), given.ffmpeg, given.lineup, memory, Guide(given.guide), Marks(memory.with_name(".marks.json")))
     recorder.save()     # finds out now, not at showtime, if the folder can't be written to
     Handler.recorder = recorder
     more = [(name.strip(), os.path.abspath(os.path.expanduser(path))) for name, _, path in (s.partition("=") for s in given.share)]

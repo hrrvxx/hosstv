@@ -12,6 +12,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Every episode, and shared places
+        run: python recorder/test_recorder.py
       - name: Start it like on a new PC, then record
         shell: pwsh
         run: |
@@ -54,9 +56,20 @@ jobs:
           $udp.Send($call, $call.Length, "239.255.255.250", 1900) | Out-Null
           $from = New-Object Net.IPEndPoint([Net.IPAddress]::Any, 0)
           try { [Text.Encoding]::ASCII.GetString($udp.Receive([ref]$from)) } catch { "No answer to a search: $_" }
+          $h = @{ "X-Hoss" = "1" }
+          function Ask($what, $body) { Invoke-RestMethod "http://localhost:8790/hoss/$what" -Method Post -Headers $h -ContentType application/json -Body ($body | ConvertTo-Json -Depth 5) }
+          # Every episode of something in today's listings.
+          $guide = Invoke-RestMethod https://raw.githubusercontent.com/hrrvxx/hosstv/listings/guide.json
+          $show = ($guide.shows.comet -split "`n")[-1].Split("`t")[2]
+          Ask "follow" @{ title = $show; channel = "Comet"; channel_id = "comet"; url = "https://example.com/a.m3u8"; place = "" }
+          $list = Invoke-RestMethod http://localhost:8790/hoss/list; $list.series; $list.recordings | Format-Table title, episode, status, start
+          if ($list.series.Count -ne 1 -or -not ($list.recordings | Where-Object title -eq $show)) { throw "The show wasn't followed" }
+          Ask "unfollow" @{ id = $list.series[0].id }
+          if ((Invoke-RestMethod http://localhost:8790/hoss/list).recordings.Count -ne 0) { throw "The show wasn't dropped" }
+          Ask "marks" @{ now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); items = @{ "pod:x" = @(125, [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) } }
+          if ((Invoke-RestMethod http://localhost:8790/hoss/marks).items."pod:x"[0] -ne 125) { throw "The place wasn't kept" }
           $ch = (Get-Content lineup.json -Raw | ConvertFrom-Json).channels | Where-Object id -eq "kvue"
           $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-          $h = @{ "X-Hoss" = "1" }
           $ask = @{ url = $ch.live_url; channel = "KVUE"; channel_id = "kvue"; title = 'Test: "News?"'; episode = ""; start = $now; finish = $now + 1800; place = "" } | ConvertTo-Json
           Invoke-RestMethod http://localhost:8790/hoss/record -Method Post -Headers $h -ContentType application/json -Body $ask
           Start-Sleep 40
