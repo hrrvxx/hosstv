@@ -65,7 +65,12 @@ jobs:
           $list = Invoke-RestMethod http://localhost:8790/hoss/list; $list.series; $list.recordings | Format-Table title, episode, status, start
           if ($list.series.Count -ne 1 -or -not ($list.recordings | Where-Object title -eq $show)) { throw "The show wasn't followed" }
           Ask "unfollow" @{ id = $list.series[0].id }
-          if ((Invoke-RestMethod http://localhost:8790/hoss/list).recordings.Count -ne 0) { throw "The show wasn't dropped" }
+          $left = (Invoke-RestMethod http://localhost:8790/hoss/list).recordings
+          if ($left | Where-Object status -eq "scheduled") { throw "The show wasn't dropped" }
+          foreach ($r in $left) {       # one that's on now carries on, so end it
+            Ask "stop" @{ id = $r.id }; Start-Sleep 15; Ask "delete" @{ id = $r.id }
+          }
+          if ((Invoke-RestMethod http://localhost:8790/hoss/list).recordings.Count -ne 0) { throw "The recording wasn't deleted" }
           Ask "marks" @{ now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); items = @{ "pod:x" = @(125, [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) } }
           if ((Invoke-RestMethod http://localhost:8790/hoss/marks).items."pod:x"[0] -ne 125) { throw "The place wasn't kept" }
           $ch = (Get-Content lineup.json -Raw | ConvertFrom-Json).channels | Where-Object id -eq "kvue"
