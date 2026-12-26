@@ -80,6 +80,13 @@ def whole(value, fallback=0):
         return fallback
 
 
+def new_id(last=[0], lock=threading.Lock()):
+    """The time, but never the same twice, as Windows' clock moves in steps."""
+    with lock:
+        last[0] = max(last[0] + 1, time.time_ns())
+        return "%x" % last[0]
+
+
 def file_name(text):
     """A name every kind of drive accepts."""
     text = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(text))
@@ -376,7 +383,7 @@ class Marks:
         self.memory, self.lock = Path(memory), threading.Lock()
         saved = read_json(memory, {})
         self.marks = {k: v for k, v in saved.items() if isinstance(v, list) and len(v) == 2 and all(isinstance(n, int) for n in v)}
-        self.edition = "%x" % time.time_ns()    # changes whenever they do
+        self.edition = new_id()    # changes whenever they do
 
     def merge(self, ask):
         """Takes in one Roku's places. Its clock may differ from this one, so it sends its time too."""
@@ -398,7 +405,7 @@ class Marks:
             if len(self.marks) > MARKS:
                 self.marks = dict(sorted(self.marks.items(), key=lambda m: m[1][1])[-MARKS:])
             if changed:
-                self.edition = "%x" % time.time_ns()
+                self.edition = new_id()
                 write_json(self.memory, self.marks)
             return True, "Saved.", {"before": before, "edition": self.edition}
 
@@ -640,7 +647,7 @@ class Recorder:
             for r in self.items.values():
                 if r["url"] == url and r["status"] in (WAITING, RECORDING) and r["title"] == title and r["finish"] == finish:
                     return True, "Already set to record."
-            ident = "%x" % time.time_ns()
+            ident = new_id()
             self.items[ident] = {
                 "id": ident, "url": url, "title": title, "episode": str(ask.get("episode") or "")[:200],
                 "channel": str(ask.get("channel") or "")[:80], "channel_id": str(ask.get("channel_id") or "")[:80],
@@ -661,7 +668,7 @@ class Recorder:
                 if s["channel_id"] == channel_id and s["title"].casefold() == title.casefold() and not s.get("ended"):
                     return True, "Already recording every episode."
             before = next((s for s in self.series.values() if s["channel_id"] == channel_id and s["title"].casefold() == title.casefold()), None)
-            ident = before["id"] if before else "%x" % time.time_ns()
+            ident = before["id"] if before else new_id()
             rule = self.series[ident] = {
                 "id": ident, "title": before["title"] if before else title, "channel_id": channel_id, "channel": str(ask.get("channel") or "")[:80], "url": url,
                 "place": str(ask.get("place") or "")[:200], "keep": 0,
@@ -747,10 +754,10 @@ class Recorder:
                         del self.items[r["id"]]
                         changed = True
                 mine = [r for r in mine if r["id"] in self.items]
-                for n, (start, finish, episode, key) in enumerate(wanted):
+                for start, finish, episode, key in wanted:
                     if any(self.overlaps(start, finish, r["start"], max(r["finish"], r["start"] + 1)) for r in mine):
                         continue
-                    ident = "%x%03x" % (time.time_ns() // 4096, n)
+                    ident = new_id()
                     self.items[ident] = {
                         "id": ident, "url": rule["url"], "title": rule["title"], "episode": episode[:200], "channel": rule["channel"],
                         "channel_id": rule["channel_id"], "start": start, "finish": finish, "place": rule["place"], "status": WAITING,
