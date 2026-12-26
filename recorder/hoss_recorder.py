@@ -1449,12 +1449,14 @@ def main():
     if os.name == "nt" and given.turn_off:
         return turn_off()
     if os.name == "nt" and not given.window and not given.kept:
-        if not given.ffmpeg:
-            sys.exit("ffmpeg isn't installed. The recorder needs it to save video.")
         saved = read_json(Path.home() / "HOSS.TV Recorder" / "options.json", [])
-        if passed or not saved:
+        ffmpeg = given.ffmpeg or (saved[1] if saved[:1] == ["--ffmpeg"] else "")    # this window may not know where it is
+        if not os.path.exists(ffmpeg):
+            sys.exit("ffmpeg isn't installed. The recorder needs it to save video.")
+        saved = ["--ffmpeg", os.path.abspath(ffmpeg), *saved[2:]]
+        if passed or not saved[2:]:
             whole_path = lambda s: s.partition("=")[0] + "=" + os.path.abspath(os.path.expanduser(s.partition("=")[2])) if "=" in s else os.path.abspath(os.path.expanduser(s))
-            saved = ["--ffmpeg", os.path.abspath(given.ffmpeg)]
+            saved = saved[:2]
             for option, value, usual in (("--port", str(given.port), str(PORT)), ("--lineup", given.lineup, LINEUP), ("--guide", given.guide, GUIDE)):
                 saved += [option, value] if value != usual else []
             for save in given.save or []:

@@ -55,7 +55,8 @@ jobs:
           Mine | Where-Object CommandLine -like "*--kept*" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
           Start-Sleep 2; Up | Out-Null; echo "Came back after a crash"
           # Setting it up a second time replaces the first.
-          cmd /c "`"$home2\Start the recorder.bat`" < nul"
+          cmd /c "`"$home2\Start the recorder.bat`" < nul" | Tee-Object -Variable said
+          if (-not ($said -match "running in the background")) { throw "The shortcut didn't start it" }
           if (@(Mine).Count -ne 2) { Mine | Format-Table; throw "There are two of them" }
           function Browse($id) {
             $body = "<s:Envelope xmlns:s='x'><s:Body><u:Browse xmlns:u='y'><ObjectID>$id</ObjectID><StartingIndex>0</StartingIndex><RequestedCount>200</RequestedCount></u:Browse></s:Body></s:Envelope>"
