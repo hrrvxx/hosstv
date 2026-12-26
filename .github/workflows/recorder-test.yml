@@ -96,15 +96,14 @@ jobs:
           Start-Sleep 40
           $r = (Invoke-RestMethod http://localhost:8790/hoss/list).recordings[0]; $r
           (Invoke-WebRequest ("http://localhost:8790" + $r.play)).Content.Length
+          Ask "follow" @{ title = $r.title; channel = "KVUE"; channel_id = "kvue"; url = $ch.live_url; place = "" }
           Invoke-RestMethod http://localhost:8790/hoss/stop -Method Post -Headers $h -ContentType application/json -Body (@{ id = $r.id } | ConvertTo-Json)
           Start-Sleep 20
           $r = (Invoke-RestMethod http://localhost:8790/hoss/list).recordings[0]; $r
           Get-ChildItem "$HOME\Videos" -Recurse -Force | Select-Object FullName, Length | Format-Table -Wrap
           if ($r.status -ne "done" -or $r.format -ne "mp4" -or $r.seconds -lt 20) { throw "It didn't record properly" }
-          # Its show gets a folder once every episode is being recorded.
-          Ask "follow" @{ title = $r.title; channel = "KVUE"; channel_id = "kvue"; url = $ch.live_url; place = "" }
+          # It should have gone straight into its show's folder.
           $kept = "$HOME\Videos\HOSS.TV Recordings\Test News"
-          foreach ($n in 1..45) { if (Test-Path "$kept\*.mp4") { break }; Start-Sleep 2 }
           Get-ChildItem $kept | Format-Table Name, Length
           if (-not (Test-Path "$kept\*.mp4")) { throw "It wasn't put in its show's folder" }
           Ask "unfollow" @{ id = (Up).series[0].id }
