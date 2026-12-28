@@ -40,3 +40,5 @@ The DVR needs a small program on a NAS or PC. See [recorder](recorder/README.md)
 each change here.
 
 This page is public, so don't add private or paid stream addresses, or anything with a password in it.
+
+Many of the channels numbered 340 and up were found through Famelack. Data sourced from Famelack (famelack.com).
