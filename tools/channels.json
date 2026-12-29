@@ -523,7 +523,42 @@
     "geniedrama": ["samsung:Genie K-Drama"],
     "geniemovie": ["samsung:Genie K-Movie", "plex:Genie K-Movie"],
     "newkmovies": ["samsung:NEW KMOVIES", "plex:NEW K.MOVIES"],
-    "cbsboston": ["roku:CBS News Boston", "pluto:CBS News Boston"]
+    "cbsboston": ["roku:CBS News Boston", "pluto:CBS News Boston"],
+    "katu": ["samsung:KATU2 News Portland"],
+    "kdbc": ["samsung:KDBC News El Paso"],
+    "kmph": ["samsung:KMPH News Fresno"],
+    "kokh": ["samsung:KOKH News Okla. City"],
+    "komo": ["samsung:KOMO News Seattle"],
+    "ksnv": ["samsung:KSNV News Las Vegas"],
+    "wbff": ["samsung:WBFF News Baltimore"],
+    "wciv": ["samsung:WCIV News Charleston"],
+    "whp": ["samsung:WHP News Harrisburg"],
+    "wjac": ["samsung:WJAC News Johnstown"],
+    "wjla": ["samsung:WJLA ABC7 News D.C."],
+    "wkbw": ["samsung:WKBW 7 News Buffalo"],
+    "wkrc": ["samsung:WKRC News Cincinnati"],
+    "wlos": ["samsung:WLOS News Asheville"],
+    "wluk": ["samsung:WLUK News Green Bay"],
+    "woai": ["samsung:WOAI News San Antonio"],
+    "wpde": ["samsung:WPDE News Myrtle Beach"],
+    "wpec": ["samsung:WPEC News West Palm Beach"],
+    "wsbt": ["samsung:WSBT News South Bend"],
+    "wtov": ["samsung:WTOV News Steubenville"],
+    "wwmt": ["samsung:WWMT News Grand Rapids"],
+    "wxyz": ["samsung:WXYZ Detroit 7 News"],
+    "wral": ["samsung:WRAL News+"],
+    "wkef": ["samsung:24/7 Now News Dayton"],
+    "wsyx": ["samsung:ABC6 News Columbus"],
+    "cbsny": ["roku:CBS News New York", "pluto:CBS News New York"],
+    "cbschi": ["roku:CBS News Chicago", "pluto:CBS News Chicago"],
+    "cbsphi": ["roku:CBS News Philadelphia", "pluto:CBS News Philadelphia"],
+    "cbstx": ["roku:CBS News Texas", "pluto:CBS News Texas"],
+    "cbssf": ["roku:CBS News Bay Area", "pluto:CBS News Bay Area"],
+    "cbsdet": ["roku:CBS News Detroit", "pluto:CBS News Detroit"],
+    "cbsmin": ["roku:CBS News Minnesota", "pluto:CBS News Minnesota"],
+    "cbspit": ["roku:CBS News Pittsburgh", "pluto:CBS News Pittsburgh"],
+    "cbsco": ["roku:CBS News Colorado", "pluto:CBS News Colorado"],
+    "fueltv": ["roku:FUEL TV"]
   },
 
   "newscasts": [
@@ -533,7 +568,11 @@
     "wgba", "wfmy", "wpmt", "wtic", "ktvh", "wzdx", "wthr", "wjxt", "wtlv", "wjax", "kshb", "wbir", "katc", "ktnv", "wlex",
     "wtvq", "kthv", "whas", "wmaz", "wmgt", "whbq", "watn", "wtmj", "kstp", "kare", "kpax", "wtvf", "wwl", "wvec", "wtkr",
     "kmtv", "kpnx", "knxv", "kgw", "wqad", "wtvr", "kaal", "whec", "kxtv", "ksdk", "kstu", "kfmb", "kgtv", "ksby", "wnep",
-    "king", "krem", "wtxl", "wfts", "wtsp", "wtol", "kgun", "koki", "kjrh", "wusa", "wptv", "wway"
+    "king", "krem", "wtxl", "wfts", "wtsp", "wtol", "kgun", "koki", "kjrh", "wusa", "wptv", "wway",
+    "wish", "wrtv", "wbrz", "wcsh", "koam", "ktmf", "wfmj", "kutv", "khq", "kxly", "kndu", "wkbt", "wisc", "wpmi", "katv",
+    "kbak", "krcr", "wear", "wgxa", "kgan", "kboi", "wgme", "weyi", "wpbn", "krcg", "keci", "wcti", "wxlv", "krxi", "krnv",
+    "wrgb", "wham", "wuhf", "wstm", "wtte", "ktul", "wolf", "wach", "wtvc", "wztv", "wcyb", "ktxs", "kvii", "kbtv", "kfdm",
+    "kfox", "kabb", "wset", "wchs"
   ],
 
   "gray": ["wbrc", "wxix", "wbay", "whns", "kctv", "wvlt", "kvvu", "wkyt", "wdrb", "wmc", "wala", "wvue", "wwbt", "wdbj", "kold", "kwch"],
@@ -556,6 +595,7 @@
     "arabiyaen": "Al Arabiya English", "aja": "Al Jazeera Arabic", "arabiyabiz": "Al Arabiya Business", "skyarabia": "Sky News Arabia",
     "f24fr": "France 24", "discpk": "Discover Pakistan",
     "tcn": "The Country Network", "akc": "AKC.TV", "puppies": "AKC Puppies", "et": "Entertainment Tonight", "afroland": "AfroLand TV",
-    "accuwx": "AccuWeather", "foxwx": "FOX Weather", "wxnation": "WeatherNation"
+    "accuwx": "AccuWeather", "foxwx": "FOX Weather", "wxnation": "WeatherNation",
+    "wbma": "ABC 33/40 News", "wham": "13WHAM News", "wcsh": "News Center Maine", "ksnv": "News 3 Las Vegas", "kabb": "FOX San Antonio", "wbrz": "WBRZ Plus", "wbrzwx": "WBRZ Storm Station", "cbstx": "CBS News Texas", "wztv": "FOX 17 News", "wtte": "FOX 28 News", "wluk": "FOX 11 News", "krxi": "FOX 11 News", "kbtv": "FOX 4 News", "krnv": "News 4", "wstm": "CNY Central", "wuhf": "FOX Rochester News", "keci": "NBC Montana", "wpbn": "UpNorthLive", "wrgb": "CBS 6 News", "cbsny": "CBS News New York", "cbschi": "CBS News Chicago", "cbsphi": "CBS News Philadelphia", "cbssf": "CBS News Bay Area", "cbsdet": "CBS News Detroit", "cbsmin": "CBS News Minnesota", "cbspit": "CBS News Pittsburgh", "cbsco": "CBS News Colorado"
   }
 }
