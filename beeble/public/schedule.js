@@ -18,11 +18,8 @@ export function prepare(lineup) {
     for (const id of ch.programs) ch.total += programs[id].seconds;
     if (ch.live || ch.total > 0) channels.push(ch);
   }
-  const shelves = (lineup.shelves || [])
-    .map((s) => ({ title: s.title, about: s.about || "", programs: s.programs.filter((id) => programs[id]) }))
-    .filter((s) => s.programs.length);
   const used = new Set(channels.flatMap((c) => c.categories));
-  return { programs, channels, shelves, categories: (lineup.categories || []).filter((n) => used.has(n)) };
+  return { programs, channels, categories: (lineup.categories || []).filter((n) => used.has(n)) };
 }
 
 // Archive.org keeps a still from every minute or so of each film.

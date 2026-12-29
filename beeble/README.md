@@ -1,6 +1,6 @@
 # Beeble.tv, the web version
 
-The site for beeble.tv: a guide, live channels, Archive.org films, favorites and search, for phones and computers.
+The site for beeble.tv: a guide, live channels, favorites and search, for phones and computers.
 It shares the channel list and listings of this repository, so a change there reaches it too.
 
 - `public/` is the site. No build step. `hls.min.js` is hls.js 1.7.5 (Apache 2.0), which plays the live streams.

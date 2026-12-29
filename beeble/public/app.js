@@ -16,10 +16,10 @@ const kept = {
 const save = (key) => write(key, kept[key]);
 for (const [id, at] of Object.entries(kept.fails)) if (now() - at > 7 * DAY) delete kept.fails[id];
 
-let data = null;            // channels, programs, shelves, categories
+let data = null;            // channels, programs, categories
 let picked = null;          // what the words beside the picture are about: { ch, slot } or { p }
 let playing = null;         // { ch } or { p }, with film: the program, for either
-let category = "All", shelf = 0, words = "", shift = 0;
+let category = "All", words = "", shift = 0;
 let redraw = () => {};
 
 // ---- Small helpers
@@ -119,7 +119,7 @@ function film(p, at) {
   playButton.hidden = true;
   say(el("p", {}, "Loading"));
   clearTimeout(slowTimer);
-  slowTimer = setTimeout(() => mine === turn && say(el("p", {}, el("strong", {}, "Still loading"), "Archive.org can be slow at busy times.")), 15000);
+  slowTimer = setTimeout(() => mine === turn && say(el("p", {}, el("strong", {}, "Still loading"), "Films can be slow to load at busy times.")), 15000);
   video.poster = p.picture;
   video.src = p.url;
   if (at > 5) video.addEventListener("loadedmetadata", () => { if (mine === turn) video.currentTime = Math.min(at, (video.duration || p.seconds) - 5); }, { once: true });
@@ -166,7 +166,7 @@ video.addEventListener("error", () => {
   if (!playing || !video.getAttribute("src") || hls) return;
   if (playing.ch) return failed(playing.ch);
   clearTimeout(slowTimer);
-  say(el("p", {}, el("strong", {}, "This one won't load"), "Archive.org may be busy. Try again in a little while."), button("Try again", () => watchFilm(playing.p), true));
+  say(el("p", {}, el("strong", {}, "This one won't load"), "It may be busy. Try again in a little while."), button("Try again", () => watchFilm(playing.p), true));
 });
 video.addEventListener("ended", () => {
   if (playing?.ch && !playing.ch.live) watch(playing.ch);
@@ -210,7 +210,7 @@ function describe() {
     actions.push(button(has ? "★ In Favorites" : "☆ Add to Favorites", () => favorite(ch)));
     if (playing?.ch === ch) actions.push(button("Channel −", () => step(-1)), button("Channel +", () => step(1)));
   } else {
-    kicker = "Archive.org";
+    kicker = "Play any time";
     title = p.title;
     meta = dots(p.year, length(p.seconds));
     text = p.description || "";
@@ -233,7 +233,7 @@ function favorite(ch) {
 }
 
 // ---- The guide
-const section = () => { const s = location.hash.slice(1); return ["favorites", "archive", "search", "settings"].includes(s) ? s : "guide"; };
+const section = () => { const s = location.hash.slice(1); return ["favorites", "search", "settings"].includes(s) ? s : "guide"; };
 function listed() {
   let list = section() === "favorites" ? data.channels.filter((c) => kept.favorites.includes(c.id)) : nearFirst(data.channels, kept.area);
   if (section() !== "favorites" && category !== "All") list = list.filter((c) => inCategory(c, category, kept.area));
@@ -331,28 +331,6 @@ function guideView() {
   return [favorites ? "" : chips, el("div", { className: "times" }, el("div", { className: "move" }, back, ahead, nowButton), marks), rows];
 }
 
-// ---- Archive.org
-function archiveView() {
-  redraw = () => {};
-  const s = data.shelves[shelf];
-  const kinds = el("div", { className: "kinds", role: "group", "aria-label": "Categories" }, ...data.shelves.map((k, n) =>
-    el("button", { "aria-pressed": n === shelf, onclick: () => {
-      shelf = n;
-      const over = kinds.scrollTop, along = kinds.scrollLeft;
-      show();
-      const fresh = view.querySelector(".kinds");
-      fresh.scrollTop = over; fresh.scrollLeft = along;
-      fresh.children[n].focus({ preventScroll: true });
-    } }, k.title)));
-  const films = el("div", { className: "grid" }, ...s.programs.map((id) => {
-    const p = data.programs[id];
-    return el("button", { className: "film", onclick: () => watchFilm(p) },
-      el("img", { loading: "lazy", alt: "", src: p.picture, onerror: (e) => { e.target.style.visibility = "hidden"; } }),
-      el("strong", {}, p.title), el("small", {}, dots(p.year, length(p.seconds))));
-  }));
-  return [el("div", { className: "shelf" }, kinds, el("div", { className: "films" }, el("p", {}, dots(s.about, `${s.programs.length} titles`)), films))];
-}
-
 // ---- Search
 function searchView() {
   redraw = () => {};
@@ -365,7 +343,7 @@ function searchView() {
       if (kind === "channel") return el("button", { onclick: () => watch(ch) }, el("span", {}, `Channel ${ch.number}`), el("strong", {}, dots(ch.name, ch.tagline)), el("small", {}, ch.area));
       if (kind === "show") return el("button", { onclick: () => (s.start > now() ? pick({ ch, slot: { live: true, listed: true, ...s } }) : watch(ch)) },
         el("span", {}, s.start <= t ? "On now" : clock(s.start)), el("strong", {}, dots(s.title, s.episode)), el("small", {}, ch.name));
-      return el("button", { onclick: () => watchFilm(p) }, el("span", {}, "Archive.org"), el("strong", {}, p.title), el("small", {}, dots(p.year, length(p.seconds))));
+      return el("button", { onclick: () => watchFilm(p) }, el("span", {}, "Play any time"), el("strong", {}, p.title), el("small", {}, dots(p.year, length(p.seconds))));
     }));
   }
   find();
@@ -388,7 +366,7 @@ function settingsView() {
 }
 
 // ---- Putting it together
-const views = { guide: guideView, favorites: guideView, archive: archiveView, search: searchView, settings: settingsView };
+const views = { guide: guideView, favorites: guideView, search: searchView, settings: settingsView };
 function show() {
   if (!data) return;
   const s = section();
