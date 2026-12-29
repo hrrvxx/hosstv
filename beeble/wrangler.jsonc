@@ -1,0 +1,9 @@
+{
+  // Beeble.tv's own worker, separate from hosstv's. In Cloudflare its build settings have
+  // "beeble" as the root directory, so every push to main deploys this folder.
+  // The name has to match the worker's.
+  "name": "beeble",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public" }
+}

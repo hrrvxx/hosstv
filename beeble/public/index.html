@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Beeble.tv</title>
+<meta name="description" content="Free live channels, films and classic TV, with a guide to what's on now.">
+<meta name="theme-color" content="#0F2347">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div class="app">
+  <a class="brand" href="#guide" aria-label="Beeble.tv, guide"><img src="/logo.svg" alt=""><span>Beeble<b>.tv</b></span></a>
+  <nav id="tabs" aria-label="Sections">
+    <a href="#guide">Guide</a><a href="#favorites">Favorites</a><a href="#archive">Archive.org</a><a href="#search">Search</a><a href="#settings">Settings</a>
+  </nav>
+  <time id="clock"></time>
+
+  <section class="stage" aria-label="Now playing">
+    <div class="screen" id="screen">
+      <video id="video" playsinline></video>
+      <button id="play" class="play" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.6v14.8a1 1 0 0 0 1.500.86l12.200-7.400a1 1 0 0 0 0-1.720L8.500 3.740A1 1 0 0 0 7 4.600z"/></svg><span></span></button>
+      <div id="message" class="message" role="status" hidden></div>
+    </div>
+    <div class="about">
+      <p class="kicker" id="kicker"></p>
+      <h1 id="title">Beeble.tv</h1>
+      <p class="meta" id="meta"></p>
+      <p class="text" id="text"></p>
+      <div class="actions" id="actions"></div>
+    </div>
+  </section>
+
+  <main id="view" tabindex="-1"><p class="note">Getting the channels.</p></main>
+</div>
+<noscript><p class="note">Beeble.tv needs JavaScript turned on.</p></noscript>
+</body>
+</html>

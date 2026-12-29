@@ -42,3 +42,8 @@ each change here.
 This page is public, so don't add private or paid stream addresses, or anything with a password in it.
 
 Many of the channels numbered 340 and up were found through Famelack. Data sourced from Famelack (famelack.com).
+
+## Beeble.tv
+
+`beeble/` is the website for beeble.tv, with a Cloudflare worker of its own. See its README. The Beeble.tv Roku app
+reads the same channel list and listings as HOSS.TV.
