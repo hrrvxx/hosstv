@@ -561,7 +561,9 @@
     "fueltv": ["roku:FUEL TV"],
     "grahamnorton": ["samsung_gb:The Graham Norton Show"],
     "undercoverboss": ["samsung_au:Undercover Boss"],
-    "ancientaliens": ["samsung:Ancient Aliens", "roku:Ancient Aliens"]
+    "ancientaliens": ["samsung:Ancient Aliens", "roku:Ancient Aliens"],
+    "drybar": ["samsung:Dry Bar Comedy"],
+    "gothamcomedy": ["samsung:Gotham Comedy Live"]
   },
 
   "newscasts": [
