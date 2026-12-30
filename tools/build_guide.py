@@ -31,6 +31,8 @@ FREE = "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/master/%s.xml.gz"
 SOURCES = {
     "roku": FREE % "Roku/all",
     "samsung": FREE % "SamsungTVPlus/us",
+    "samsung_gb": FREE % "SamsungTVPlus/gb",
+    "samsung_au": FREE % "SamsungTVPlus/au",
     "pluto": FREE % "PlutoTV/us",
     "plex": FREE % "Plex/us",
     "us": SHARE % "US2",

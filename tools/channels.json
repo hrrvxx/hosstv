@@ -558,7 +558,9 @@
     "cbsmin": ["roku:CBS News Minnesota", "pluto:CBS News Minnesota"],
     "cbspit": ["roku:CBS News Pittsburgh", "pluto:CBS News Pittsburgh"],
     "cbsco": ["roku:CBS News Colorado", "pluto:CBS News Colorado"],
-    "fueltv": ["roku:FUEL TV"]
+    "fueltv": ["roku:FUEL TV"],
+    "grahamnorton": ["samsung_gb:The Graham Norton Show"],
+    "undercoverboss": ["samsung_au:Undercover Boss"]
   },
 
   "newscasts": [
