@@ -1,7 +1,7 @@
 import json, subprocess, time
 from concurrent.futures import ThreadPoolExecutor
-IDS = "binge nownetwork alientovision teleboston woxtv beachtv keywesttv myrtlebeach panamacity shalomprayer slocounty nowmedia nowmediaes".split()
-C = {c["id"]: c for c in json.load(open("lineup.json"))["channels"]}
+IDS = "slocounty nowmedia nowmediaes puppies swervecombat goldenboy tvsnetwork toontime vbstv cantv19 cantv21 cantv27 cantv36 lextv pbctv20 wfmztraffic".split()
+C = {c["id"]: c for f in ("old_lineup.json", "lineup.json") for c in json.load(open(f))["channels"]}
 def once(u):
     code = subprocess.run(["curl", "-sSL", "-m", "15", "-o", "/dev/null", "-w", "%{http_code}", u], capture_output=True, text=True)
     r = subprocess.run(["timeout", "45", "ffmpeg", "-hide_banner", "-nostats", "-rw_timeout", "15000000", "-i", u, "-t", "12", "-an",
@@ -18,6 +18,7 @@ def go(i):
         o.append(once(C[i]["live_url"]))
         if k == 0: time.sleep(25)
     return f"{C[i]['number']} {C[i]['name']} || " + " || ".join(o)
-with ThreadPoolExecutor(13) as p:
-    for r in p.map(go, IDS):
-        print("::notice::" + r.replace("\n", " "), flush=True)
+with ThreadPoolExecutor(16) as p:
+    rows = [r.replace("\n", " ") for r in p.map(go, IDS)]
+for k in range(0, len(rows), 4):
+    print("::notice::" + " @@ ".join(rows[k:k + 4]), flush=True)
