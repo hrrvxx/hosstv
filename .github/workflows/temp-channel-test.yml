@@ -1,0 +1,14 @@
+name: Temporary channel test
+on:
+  push:
+    branches: [temp-channel-test]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+      - run: python3 temp_channel_test.py
