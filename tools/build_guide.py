@@ -253,7 +253,7 @@ def main():
     for places in plan["listings"].values():
         for place in places:
             source, key = place.split(":")[:2]
-            wanted[source].add(key)
+            wanted[source].add(key.replace("|", ":"))
     stations = plan["newscasts"] + plan["gray"]
     wanted["stations"] = {s.upper() + "-DT.us_locals1" for s in stations}
 
@@ -267,7 +267,7 @@ def main():
         shows = []
         for place in places:
             source, key, *note = place.split(":")
-            found = data[source].get(key, [])
+            found = data[source].get(key.replace("|", ":"), [])
             if note:
                 name = note[0].replace("episodes of ", "")
                 found = [[s[0], s[1], name, s[2], s[4]] for s in found]
